@@ -59,7 +59,30 @@ function toast(msg, isErr = false) {
   window.__toastTimer = setTimeout(() => el.classList.remove('show'), 3600);
 }
 
+let ACTIVE_REQS = 0;
+function startTopLoader() {
+  ACTIVE_REQS++;
+  const bar = document.getElementById('top-loader');
+  if (bar) { bar.classList.add('active'); bar.style.width = ACTIVE_REQS === 1 ? '45%' : '75%'; }
+}
+function stopTopLoader() {
+  ACTIVE_REQS = Math.max(0, ACTIVE_REQS - 1);
+  const bar = document.getElementById('top-loader');
+  if (bar && ACTIVE_REQS === 0) {
+    bar.style.width = '100%';
+    setTimeout(() => { bar.classList.remove('active'); bar.style.width = '0%'; }, 220);
+  }
+}
+function loadingHtml(msg = 'Loading...') {
+  return `<div class="loading-box"><span class="spin-inline"></span>${msg}</div>`;
+}
+function tableLoadingRow(cols, msg = 'Loading data...') {
+  return `<tr><td colspan="${cols}">${loadingHtml(msg)}</td></tr>`;
+}
+
 async function api(action, body = {}) {
+  const silent = action === 'session_scans' || action === 'rotate_nonce';
+  if (!silent) startTopLoader();
   try {
     const res = await fetch(`/api/gateway?action=${encodeURIComponent(action)}&_t=${Date.now()}`, {
       method: 'POST', cache: 'no-store',
@@ -71,6 +94,8 @@ async function api(action, body = {}) {
     return data;
   } catch (err) {
     return { ok: false, error: err.message || 'Network error' };
+  } finally {
+    if (!silent) stopTopLoader();
   }
 }
 
@@ -243,7 +268,7 @@ async function toggleStudentCamera() {
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
         const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const code = typeof jsQR === 'function' ? jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' }) : null;
-        if (code?.data) { stopStudentCamera(); statusEl.textContent = 'QR captured! Verifying...'; await submitStudentQr(code.data); return; }
+        if (code?.data) { stopStudentCamera(); statusEl.innerHTML = '<span class="spin-inline"></span>QR captured! Verifying...'; await submitStudentQr(code.data); return; }
       }
       STU_RAF = requestAnimationFrame(scanLoop);
     };
@@ -260,7 +285,7 @@ async function submitStudentQr(rawText) {
       document.getElementById('stu-scan-status').textContent = 'GPS not supported on this browser.';
       return toast('Location permission is required for this lecture.', true);
     }
-    document.getElementById('stu-scan-status').textContent = 'Requesting location permission...';
+    document.getElementById('stu-scan-status').innerHTML = '<span class="spin-inline"></span>Requesting location permission...';
     navigator.geolocation.getCurrentPosition(
       p => send(p.coords.latitude, p.coords.longitude, true),
       () => {
@@ -358,16 +383,15 @@ async function submitStudentDeviceRequest() {
 }
 
 // ================= CLASS-WISE GROUPING HELPER (FOR MERGED CLASSES) =================
-function groupScannedByClass(roster) {
-  const scanned = (roster || []).filter(r => r.status === 'P' || r.status === 'OD');
+function groupScannedByClass(roster, sessionClassIds = null) {
+  const s = CURRENT_USER?.role === 'cr' ? CR_STATE.liveSession : FAC_STATE.liveSession;
+  const cOrder = sessionClassIds || s?.class_ids || [];
+  const scanned = sortRosterByClassAndRoll((roster || []).filter(r => r.status === 'P' || r.status === 'OD'), cOrder);
   const groups = new Map();
   for (const r of scanned) {
     const label = r.class_name ? `${r.class_name}${r.class_code ? ' (' + r.class_code + ')' : ''}` : (r.class_code || 'Class');
     if (!groups.has(label)) groups.set(label, []);
     groups.get(label).push(r);
-  }
-  for (const list of groups.values()) {
-    list.sort((a, b) => String(a.roll_no || a.enrollment_no || '').localeCompare(String(b.roll_no || b.enrollment_no || ''), undefined, { numeric: true }));
   }
   return groups;
 }
@@ -459,6 +483,7 @@ function openMailtoSelf() {
 // ================= CR PORTAL =================
 async function loadCRTodayLectures(force = false) {
   if (LOADED_TABS.crToday && !force) return;
+  document.getElementById('cr-lectures-list').innerHTML = loadingHtml('Loading today lectures...');
   const res = await api('cr_today_lectures');
   if (!res.ok) return toast(res.error, true);
   LOADED_TABS.crToday = true;
@@ -521,6 +546,7 @@ async function loadFacultyLiveSetup() {
 
 async function loadFacultyClasses(force = false) {
   if (LOADED_TABS.facClasses && !force) return;
+  document.getElementById('fac-classes-grid').innerHTML = loadingHtml('Loading today & yesterday classes...');
   const res = await api('faculty_classes');
   if (!res.ok) return toast(res.error, true);
   LOADED_TABS.facClasses = true;
@@ -739,6 +765,7 @@ function openProjectorMode() {
 
 async function loadFacultyMatrix(force = false) {
   if (LOADED_TABS.facMatrix && !force) return;
+  document.getElementById('fac-history-tbody').innerHTML = tableLoadingRow(7, 'Loading past lectures...');
   const res = await api('faculty_attendance_matrix');
   if (!res.ok) return toast(res.error, true);
   LOADED_TABS.facMatrix = true;
@@ -1008,8 +1035,14 @@ async function switchAdminTab(tab) {
     export: 'Export <span>Attendance Reports</span>', devices: 'Devices <span>& Audit Logs</span>', performance: 'Performance <span>& Timers</span>', settings: 'System <span>Settings & Geofence</span>'
   };
   document.getElementById('adm-page-title').innerHTML = titles[tab] || tab;
-  if (tab === 'performance') { populateAdminPerformanceForm(); }
-  else if (tab === 'settings') { populateAdminSettingsForm(); }
+  if (tab === 'dashboard' && !LOADED_TABS.admDashboard) await loadAdminDashboard(false);
+  else if (tab === 'users' && !LOADED_TABS.admUsers) await loadAdminUsers(false);
+  else if (tab === 'academics' && !LOADED_TABS.admAcademics) await loadAdminAcademics(false);
+  else if (tab === 'sessions' && !LOADED_TABS.admSessions) await loadAdminSessions(false);
+  else if (tab === 'export' && !LOADED_TABS.admExport) await loadAdminExportSetup(false);
+  else if (tab === 'devices' && !LOADED_TABS.admDevices) await loadAdminDevicesLogs(false);
+  else if (tab === 'performance') { populateAdminPerformanceForm(); }
+  else if (tab === 'settings') { populateAdminSettingsForm(); loadClassGeoList(); }
 }
 
 async function refreshCurrentAdminTab() {
@@ -1092,6 +1125,7 @@ async function loadAdminDashboard(force = false) {
 
 async function loadAdminUsers(force = false) {
   if (LOADED_TABS.admUsers && !force) return;
+  document.getElementById('adm-users-tbody').innerHTML = tableLoadingRow(6, 'Loading users...');
   const res = await api('admin_tab_users');
   if (!res.ok) return toast(res.error, true);
   LOADED_TABS.admUsers = true;
@@ -1328,6 +1362,7 @@ async function submitBulkTimetable() {
 // Admin Tab 3: Academics & Timetable Matrix
 async function loadAdminAcademics(force = false) {
   if (LOADED_TABS.admAcademics && !force) return;
+  document.getElementById('tt-matrix-body').innerHTML = tableLoadingRow(7, 'Loading timetable matrix...');
   const res = await api('admin_tab_academics');
   if (!res.ok) return toast(res.error, true);
   LOADED_TABS.admAcademics = true;
@@ -1506,6 +1541,7 @@ function editMatrixSlotById(slotId) {
 // Admin Tab 4: Sessions & Proxy
 async function loadAdminSessions(force = false) {
   if (LOADED_TABS.admSessions && !force) return;
+  document.getElementById('adm-sessions-tbody').innerHTML = tableLoadingRow(8, 'Loading sessions...');
   const res = await api('admin_tab_sessions_reports');
   if (!res.ok) return toast(res.error, true);
   LOADED_TABS.admSessions = true;
@@ -1656,6 +1692,8 @@ function copyAdminExportTable() {
 // Admin Tab 6: Devices & Logs
 async function loadAdminDevicesLogs(force = false) {
   if (LOADED_TABS.admDevices && !force) return;
+  document.getElementById('adm-dev-list').innerHTML = loadingHtml('Loading device requests...');
+  document.getElementById('adm-logs-list').innerHTML = loadingHtml('Loading audit logs...');
   const res = await api('admin_tab_devices_logs');
   if (!res.ok) return toast(res.error, true);
   LOADED_TABS.admDevices = true;

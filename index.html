@@ -3,7 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v8.7</title>
+<title>SmartQR Attendance v8.8</title>
+<link rel="icon" type="image/png" href="assets/logo.png">
+<link rel="apple-touch-icon" href="assets/logo.png">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
 <style>
@@ -276,6 +278,11 @@
   #adm-donut-arc { transition: stroke-dashoffset 0.9s cubic-bezier(0.22, 1, 0.36, 1); }
   .shimmer { background: linear-gradient(90deg, var(--bg-3) 25%, rgba(56,189,248,0.12) 50%, var(--bg-3) 75%); background-size: 200% 100%; animation: shimmerAnim 1.2s infinite; border-radius: 8px; }
   @keyframes shimmerAnim { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+  #top-loader { position: fixed; top: 0; left: 0; height: 3px; width: 0%; background: linear-gradient(90deg, var(--accent), var(--green), var(--accent-2)); z-index: 99999; transition: width 0.25s ease, opacity 0.3s ease; opacity: 0; pointer-events: none; }
+  #top-loader.active { opacity: 1; }
+  .spin-inline { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(56,189,248,0.25); border-top-color: var(--accent); border-radius: 50%; animation: spinAnim 0.7s linear infinite; vertical-align: middle; margin-right: 6px; }
+  @keyframes spinAnim { to { transform: rotate(360deg); } }
+  .loading-box { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 26px 14px; color: var(--text-dim); font-size: 0.82rem; font-weight: 600; }
   .perm-grid label { display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text); }
 
   @media print {
@@ -297,6 +304,7 @@
 </head>
 <body>
 
+<div id="top-loader"></div>
 <div class="toast" id="toast"></div>
 
 <!-- ==================== 1. LOGIN SCREEN ==================== -->
@@ -685,7 +693,7 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v8.7</small>
+          <small>Admin Console v8.8</small>
         </div>
       </div>
 
@@ -729,13 +737,7 @@
       <div class="content">
         <!-- Admin Tab 1: Dashboard -->
         <div class="page active" id="adm-tab-dashboard">
-          <div class="panel" id="adm-dash-loader-bar" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:14px 18px;">
-            <div>
-              <strong>Dashboard Analytics (Zero-Auto-Load)</strong>
-              <div style="font-size:0.74rem;color:var(--text-mute);">Click Load Dashboard to fetch live KPIs, charts, and class breakdown.</div>
-            </div>
-            <button type="button" onclick="loadAdminDashboard(true)" class="btn btn-primary">Load Dashboard</button>
-          </div>
+
           <div class="stats-grid" id="adm-kpi-grid">
             <div class="stat-card"><div class="stat-value" id="adm-kpi-stu">0</div><div class="stat-label">Total Students & CRs</div></div>
             <div class="stat-card green"><div class="stat-value" id="adm-kpi-fac">0</div><div class="stat-label">Total Faculty</div></div>
@@ -1259,6 +1261,6 @@
   </div>
 </div>
 
-<script src="js/app.js?v=8.7"></script>
+<script src="js/app.js?v=8.8"></script>
 </body>
 </html>

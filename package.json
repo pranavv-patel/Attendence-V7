@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v8",
-  "version": "8.7.0",
-  "description": "SmartQR Attendance v8.7 - Assignable Faculty ID (No Email Required) & Optional Contact No for All Users",
+  "version": "8.8.0",
+  "description": "SmartQR Attendance v8.8 - Universal Loading Animations, Org-Level Security, Favicon, Admin Click-Load Tabs & Class-Wise Numeric Roll Sorting",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"

@@ -161,11 +161,25 @@ function signToken(payload) {
   return `${encoded}.${sig}`;
 }
 
+const RATE_LIMIT_MAP = new Map();
+function checkRateLimit(req, bucket, maxReq = 15, windowMs = 60000) {
+  const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  const entry = RATE_LIMIT_MAP.get(key) || { count: 0, resetAt: now + windowMs };
+  if (now > entry.resetAt) { entry.count = 0; entry.resetAt = now + windowMs; }
+  entry.count++;
+  RATE_LIMIT_MAP.set(key, entry);
+  return entry.count <= maxReq;
+}
+
 function verifyToken(token) {
   if (!token || !token.includes('.')) return null;
   const [encoded, sig] = token.split('.');
   const expected = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
-  if (sig !== expected) return null;
+  const a = Buffer.from(sig || '', 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
     const data = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
     if (data.exp && Date.now() > data.exp) return null;
@@ -179,9 +193,11 @@ function getSession(req) {
   return match ? verifyToken(match[1]) : null;
 }
 
-function setSessionCookie(res, payload) {
+function setSessionCookie(req, res, payload) {
   const token = signToken({ ...payload, exp: Date.now() + 12 * 3600 * 1000 });
-  res.setHeader('Set-Cookie', `sqr_sess=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200`);
+  const isHttps = req.headers['x-forwarded-proto'] === 'https' || req.connection?.encrypted;
+  const secureFlag = isHttps ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `sqr_sess=${token}; Path=/; HttpOnly; SameSite=Lax${secureFlag}; Max-Age=43200`);
 }
 
 function requireRole(req, res, roles) {
@@ -301,6 +317,7 @@ module.exports = async (req, res) => {
     }
 
     if (action === 'login') {
+      if (!checkRateLimit(req, 'login', 15, 60000)) return res.status(429).json({ ok: false, error: 'Too many login attempts. Please wait 1 minute.' });
       const identifier = String(body.identifier || '').trim().toLowerCase();
       const password = String(body.password || '');
       const deviceFp = String(body.device_fp || '').trim();
@@ -318,7 +335,7 @@ module.exports = async (req, res) => {
         await sbFetch(`users?id=eq.${u.id}`, { method: 'PATCH', body: JSON.stringify({ device_fp: deviceFp }) });
       }
 
-      setSessionCookie(res, { id: u.id, role: u.role, email: u.email, full_name: u.full_name });
+      setSessionCookie(req, res, { id: u.id, role: u.role, email: u.email, full_name: u.full_name });
       const fullRows = await sbFetch(`users?id=eq.${u.id}&select=id,role,faculty_code,email,contact_no,enrollment_no,roll_no,full_name,class_id,device_fp,is_super_admin,admin_permissions,faculty_permissions,classes(id,name,code)`);
       await logAudit('LOGIN', u.id, `${u.role.toUpperCase()} login: ${u.full_name}`);
       return res.json({ ok: true, user: fullRows[0] });
@@ -341,6 +358,7 @@ module.exports = async (req, res) => {
     }
 
     if (action === 'request_device_change') {
+      if (!checkRateLimit(req, 'devreq', 10, 60000)) return res.status(429).json({ ok: false, error: 'Too many requests. Please wait 1 minute.' });
       const { student_id, new_device_fp, reason } = body;
       const sess = getSession(req);
       const targetId = cleanNullableText(student_id) || (sess && ['student', 'cr'].includes(sess.role) ? sess.id : null);

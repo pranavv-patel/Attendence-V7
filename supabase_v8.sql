@@ -251,7 +251,6 @@ ALTER TABLE attendance_sessions
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_enrollment_unique ON users (LOWER(enrollment_no)) WHERE enrollment_no IS NOT NULL AND enrollment_no <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users (LOWER(email)) WHERE email IS NOT NULL AND email <> '';
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_faculty_code_unique ON users (LOWER(faculty_code)) WHERE faculty_code IS NOT NULL AND faculty_code <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_classes_code_unique ON classes (LOWER(code)) WHERE code IS NOT NULL AND code <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_subjects_code_unique ON subjects (LOWER(code)) WHERE code IS NOT NULL AND code <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_code_unique ON attendance_sessions (LOWER(session_code));
@@ -636,18 +635,34 @@ GRANT EXECUTE ON FUNCTION rpc_submit_qr_v8(UUID, UUID, TEXT, TEXT, DOUBLE PRECIS
 REVOKE ALL ON FUNCTION rpc_update_settings_v8(JSONB) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION rpc_update_settings_v8(JSONB) TO postgres, service_role;
 
--- Backfill faculty codes if missing (CTE fix for PostgreSQL)
-WITH numbered_faculty AS (
-  SELECT
-    id,
-    'FAC-' || LPAD(ROW_NUMBER() OVER (ORDER BY created_at, id)::TEXT, 3, '0') AS new_code
-  FROM users
-  WHERE role = 'faculty' AND (faculty_code IS NULL OR faculty_code = '')
-)
-UPDATE users u
-SET faculty_code = nf.new_code
-FROM numbered_faculty nf
-WHERE u.id = nf.id;
+-- Safely assign unique FAC-XXX to any blank OR duplicate faculty_code (never collides)
+DO $$
+DECLARE
+  r RECORD;
+  v_num INT := 1;
+  v_code TEXT;
+BEGIN
+  FOR r IN (
+    SELECT id FROM users
+    WHERE role = 'faculty' AND (faculty_code IS NULL OR TRIM(faculty_code) = '')
+    UNION
+    SELECT id FROM (
+      SELECT id, ROW_NUMBER() OVER (PARTITION BY LOWER(faculty_code) ORDER BY created_at, id) AS rn
+      FROM users
+      WHERE faculty_code IS NOT NULL AND TRIM(faculty_code) <> ''
+    ) sub WHERE rn > 1
+  ) LOOP
+    LOOP
+      v_code := 'FAC-' || LPAD(v_num::TEXT, 3, '0');
+      EXIT WHEN NOT EXISTS (SELECT 1 FROM users WHERE LOWER(COALESCE(faculty_code, '')) = LOWER(v_code));
+      v_num := v_num + 1;
+    END LOOP;
+    UPDATE users SET faculty_code = v_code WHERE id = r.id;
+  END LOOP;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_faculty_code_unique ON users (LOWER(faculty_code)) WHERE faculty_code IS NOT NULL AND faculty_code <> '';
+
 
 -- Default Super Admin (pranavpatel.pps@gmail.com / PPS@2004)
 DO $$
