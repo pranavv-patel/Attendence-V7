@@ -963,12 +963,28 @@ module.exports = async (req, res) => {
     if (action === 'faculty_assignments') {
       const sess = requireRole(req, res, ['faculty', 'admin']);
       if (!sess) return;
-      const [asgns, classes, subjects, subs] = await Promise.all([
+      const [asgns, classes, subjects, subs, allSlots] = await Promise.all([
         sbFetch(`assignments?faculty_id=eq.${sess.id}&order=created_at.desc&select=*`),
-        sbFetch('classes?select=id,name,code'),
-        sbFetch('subjects?select=id,name,code'),
-        sbFetch('assignment_submissions?submitted=eq.true&select=assignment_id,student_id')
+        sbFetch('classes?order=name.asc&select=id,name,code'),
+        sbFetch('subjects?order=name.asc&select=id,name,code'),
+        sbFetch('assignment_submissions?submitted=eq.true&select=assignment_id,student_id'),
+        sbFetch('timetable_slots?is_current=eq.true&select=class_id,class_ids,subject_id,faculty_id,faculty_ids')
       ]);
+      const mySlots = sess.role === 'admin'
+        ? (allSlots || [])
+        : (allSlots || []).filter(sl => normalizeClassIds(sl.faculty_id, sl.faculty_ids).includes(sess.id));
+      const allowedPairs = [];
+      const pairSet = new Set();
+      for (const sl of mySlots) {
+        const cIds = normalizeClassIds(sl.class_id, sl.class_ids);
+        for (const cid of cIds) {
+          const k = `${cid}|${sl.subject_id}`;
+          if (!pairSet.has(k)) {
+            pairSet.add(k);
+            allowedPairs.push({ class_id: cid, subject_id: sl.subject_id });
+          }
+        }
+      }
       const clsMap = Object.fromEntries((classes || []).map(c => [c.id, c]));
       const subMap = Object.fromEntries((subjects || []).map(s => [s.id, s]));
       const countMap = {};
@@ -984,7 +1000,7 @@ module.exports = async (req, res) => {
           submitted_count: countMap[a.id] || 0
         };
       });
-      return res.json({ ok: true, assignments: list });
+      return res.json({ ok: true, assignments: list, allowed_pairs: allowedPairs, classes: classes || [], subjects: subjects || [] });
     }
 
     if (action === 'faculty_create_assignment') {
@@ -995,6 +1011,19 @@ module.exports = async (req, res) => {
       const subjectId = cleanNullableText(body.subject_id);
       if (!title || !mergedIds.length || !subjectId) {
         return res.status(400).json({ ok: false, error: 'Enter Title, Class, and Subject.' });
+      }
+      if (sess.role === 'faculty') {
+        const curSlots = await sbFetch('timetable_slots?is_current=eq.true&select=class_id,class_ids,subject_id,faculty_id,faculty_ids');
+        const allowed = (curSlots || []).some(sl => {
+          const fIds = normalizeClassIds(sl.faculty_id, sl.faculty_ids);
+          if (!fIds.includes(sess.id)) return false;
+          if (sl.subject_id !== subjectId) return false;
+          const cIds = normalizeClassIds(sl.class_id, sl.class_ids);
+          return mergedIds.every(cid => cIds.includes(cid));
+        });
+        if (!allowed) {
+          return res.status(403).json({ ok: false, error: 'You can only create assignments for your own assigned classes & subjects.' });
+        }
       }
       const created = await sbFetch('assignments', {
         method: 'POST',
@@ -1274,11 +1303,12 @@ ${blocks.length ? blocks.join('\n\n') : 'None'}`
     if (action === 'admin_tab_academics') {
       const admin = await requireAdminPerm(req, res, null);
       if (!admin) return;
-      const [classes, subjects, slots, faculty] = await Promise.all([
+      const [classes, subjects, slots, faculty, semesters] = await Promise.all([
         sbFetch('classes?order=name.asc&select=*'),
         sbFetch('subjects?order=name.asc&select=*'),
         sbFetch('timetable_slots?order=version_no.desc,day_of_week.asc,start_time.asc&select=*'),
-        sbFetch('users?role=eq.faculty&order=full_name.asc&select=id,faculty_code,full_name,email')
+        sbFetch('users?role=eq.faculty&order=full_name.asc&select=id,faculty_code,full_name,email'),
+        sbFetch('class_semesters?order=is_active.desc,start_date.desc&select=*').catch(() => [])
       ]);
 
       const clsMap = Object.fromEntries((classes || []).map(c => [c.id, c]));
@@ -1307,7 +1337,8 @@ ${blocks.length ? blocks.join('\n\n') : 'None'}`
         classes: classes || [],
         subjects: subjects || [],
         slots: enrichedSlots,
-        faculty: faculty || []
+        faculty: faculty || [],
+        semesters: semesters || []
       });
     }
 
@@ -1399,7 +1430,7 @@ ${blocks.length ? blocks.join('\n\n') : 'None'}`
       const admin = await requireAdminPerm(req, res, 'manage_users');
       if (!admin) return;
 
-      const { user_id, role, full_name, email, contact_no, enrollment_no, roll_no, class_id, is_active, new_password, reset_device, faculty_permissions, faculty_code } = body;
+      const { user_id, role, full_name, email, contact_no, enrollment_no, roll_no, class_id, is_active, new_password, reset_device, faculty_permissions, admin_permissions, faculty_code } = body;
       if (!user_id) return res.status(400).json({ ok: false, error: 'Missing user_id.' });
 
       const cleanName = cleanNullableText(full_name);
@@ -1422,6 +1453,7 @@ ${blocks.length ? blocks.join('\n\n') : 'None'}`
       }
       if (reset_device) patch.device_fp = null;
       if (faculty_permissions) patch.faculty_permissions = faculty_permissions;
+      if (admin_permissions) patch.admin_permissions = admin_permissions;
 
       try {
         await sbFetch(`users?id=eq.${user_id}`, {
@@ -1527,6 +1559,39 @@ ${blocks.length ? blocks.join('\n\n') : 'None'}`
       }
     }
 
+    // Create Semester for a Class (Auto-ends previous active semester with end_date = new start_date - 1 day)
+    if (action === 'admin_create_semester') {
+      const admin = await requireAdminPerm(req, res, 'manage_timetable');
+      if (!admin) return;
+      const classId = cleanNullableText(body.class_id);
+      const semName = cleanNullableText(body.sem_name);
+      const startDate = cleanNullableText(body.start_date) || getISTClock().dateStr;
+      if (!classId || !semName) {
+        return res.status(400).json({ ok: false, error: 'Select a class and enter Semester name.' });
+      }
+      const d = new Date(startDate + 'T00:00:00Z');
+      d.setUTCDate(d.getUTCDate() - 1);
+      const prevEnd = d.toISOString().slice(0, 10);
+
+      await sbFetch(`class_semesters?class_id=eq.${classId}&is_active=eq.true`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: false, end_date: prevEnd })
+      });
+
+      const created = await sbFetch('class_semesters', {
+        method: 'POST',
+        body: JSON.stringify({
+          class_id: classId,
+          sem_name: semName,
+          start_date: startDate,
+          end_date: null,
+          is_active: true
+        })
+      });
+      await logAudit('SEMESTER_CREATED', admin.id, `Started ${semName} (${startDate}) for class ${classId}`);
+      return res.json({ ok: true, semester: created[0] });
+    }
+
     // Save Timetable Slot (supports merged classes & versioned history without altering past sessions)
     if (action === 'admin_save_timetable_slot') {
       const admin = await requireAdminPerm(req, res, 'manage_timetable');
@@ -1580,10 +1645,12 @@ ${blocks.length ? blocks.join('\n\n') : 'None'}`
         }
       }
 
+      const semesterId = cleanNullableText(body.semester_id);
       const created = await sbFetch('timetable_slots', {
         method: 'POST',
         body: JSON.stringify({
           class_id: mergedIds[0],
+          semester_id: semesterId,
           class_ids: mergedIds,
           subject_id: subjectId,
           faculty_id: facultyId,
@@ -1838,7 +1905,8 @@ ${blocks.length ? blocks.join('\n\n') : 'None'}`
             p_class_id: null,
             p_password: password || 'Admin@123',
             p_faculty_permissions: null,
-            p_faculty_code: null
+            p_faculty_code: null,
+            p_contact_no: null
           });
           const cleanEmail = cleanNullableText(email, { lower: true });
           if (cleanEmail) {

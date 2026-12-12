@@ -723,3 +723,25 @@ GRANT ALL PRIVILEGES ON TABLE assignments TO service_role;
 GRANT ALL PRIVILEGES ON TABLE assignment_submissions TO service_role;
 CREATE INDEX IF NOT EXISTS idx_asgn_fac ON assignments (faculty_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_asgn_sub_asgn ON assignment_submissions (assignment_id, student_id);
+
+-- ================= v8.9 UPGRADES =================
+-- 1. Drop legacy 9-parameter overload of rpc_admin_create_user_v8 to prevent Sub-Admin RPC mismatch
+DROP FUNCTION IF EXISTS rpc_admin_create_user_v8(TEXT, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, JSONB, TEXT);
+
+-- 2. Class Semesters (Auto-End Old Sem when a new Sem is added)
+CREATE TABLE IF NOT EXISTS class_semesters (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  class_id UUID NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  sem_name TEXT NOT NULL,
+  start_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  end_date DATE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+ALTER TABLE timetable_slots
+  ADD COLUMN IF NOT EXISTS semester_id UUID REFERENCES class_semesters(id) ON DELETE SET NULL;
+
+ALTER TABLE class_semesters ENABLE ROW LEVEL SECURITY;
+GRANT ALL PRIVILEGES ON TABLE class_semesters TO service_role;
+CREATE INDEX IF NOT EXISTS idx_class_semesters_cls ON class_semesters (class_id, is_active DESC, start_date DESC);

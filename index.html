@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v8.8</title>
+<title>SmartQR Attendance v8.9</title>
 <link rel="icon" type="image/png" href="assets/logo.png">
 <link rel="apple-touch-icon" href="assets/logo.png">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -575,7 +575,7 @@
                   </div>
                   <button type="button" onclick="openProjectorMode()" class="btn btn-ghost">Projector</button>
                   <button type="button" id="fac-pause-btn" onclick="togglePauseQr()" class="btn btn-amber">Pause QR</button>
-                  <button type="button" onclick="closeActiveSession()" class="btn btn-danger">End Session</button>
+                  <button type="button" onclick="promptEndFacultySession()" class="btn btn-danger">End Session</button>
                 </div>
               </div>
 
@@ -648,7 +648,7 @@
             </div>
             <div class="grid-4" style="margin-bottom:10px;">
               <input id="asgn-title" placeholder="Assignment Title (e.g. Unit 2 Case Study)" class="input-box">
-              <select id="asgn-class" class="input-box"></select>
+              <select id="asgn-class" onchange="onAsgnClassChange()" class="input-box"></select>
               <select id="asgn-subject" class="input-box"></select>
               <input id="asgn-due" type="date" class="input-box">
             </div>
@@ -693,7 +693,7 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v8.8</small>
+          <small>Admin Console v8.9</small>
         </div>
       </div>
 
@@ -846,8 +846,10 @@
                 <h3>Class Timetable Matrix (Day × Time)</h3>
                 <small>Each class has its own timetable. Updates create a new version without altering past attendance.</small>
               </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <select id="matrix-class-select" onchange="renderTimetableMatrix()" class="input-box" style="width:auto;"></select>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <select id="matrix-class-select" onchange="onMatrixClassChange()" class="input-box" style="width:auto;"></select>
+                <select id="matrix-sem-select" onchange="renderTimetableMatrix()" class="input-box" style="width:auto;"></select>
+                <button type="button" onclick="openNewSemesterModal()" class="btn btn-amber">+ New Sem</button>
                 <button type="button" onclick="openTimetableModal()" class="btn btn-green">+ Add Lecture</button>
                 <button type="button" onclick="openModal('modal-bulk-tt')" class="btn btn-primary">⬆ Bulk Import Timetables (CSV)</button>
               </div>
@@ -1085,6 +1087,21 @@
     <div class="field"><label>Class</label><select id="eu-class" class="input-box"></select></div>
     <div class="field"><label>New Password (Optional)</label><input id="eu-pass" type="password" class="input-box"></div>
 
+    <div id="eu-adm-perms-box" class="hidden">
+      <div style="font-size:0.68rem;font-weight:700;text-transform:uppercase;color:var(--amber);margin-bottom:6px;">Sub-Admin Permissions</div>
+      <div class="perm-grid">
+        <label><input type="checkbox" id="eap-users"> Manage Users</label>
+        <label><input type="checkbox" id="eap-acad"> Manage Academics</label>
+        <label><input type="checkbox" id="eap-tt"> Manage Timetable</label>
+        <label><input type="checkbox" id="eap-proxy"> Assign Proxy</label>
+        <label><input type="checkbox" id="eap-dev"> Approve Devices</label>
+        <label><input type="checkbox" id="eap-geo"> Manage Geofence</label>
+        <label><input type="checkbox" id="eap-set"> Manage Settings</label>
+        <label><input type="checkbox" id="eap-rep"> View Reports</label>
+        <label><input type="checkbox" id="eap-adm"> Manage Admins</label>
+      </div>
+    </div>
+
     <div id="eu-fac-perms-box" class="hidden">
       <div style="font-size:0.68rem;font-weight:700;text-transform:uppercase;color:var(--accent);margin-bottom:6px;">Faculty Permissions</div>
       <div class="perm-grid">
@@ -1261,6 +1278,36 @@
   </div>
 </div>
 
-<script src="js/app.js?v=8.8"></script>
+<!-- Faculty End Session Mail Confirmation Modal -->
+<div id="modal-end-sess-mail" class="modal-overlay hidden">
+  <div class="modal-card" style="max-width:410px;text-align:center;">
+    <div class="modal-head">
+      <h3>End Attendance Session</h3>
+      <button type="button" class="btn btn-ghost" onclick="closeModal('modal-end-sess-mail')">✕</button>
+    </div>
+    <p style="font-size:0.86rem;color:var(--text-dim);margin-bottom:18px;">Would you like to send this lecture's class-wise attendance report on Mail before closing?</p>
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      <button type="button" onclick="confirmEndSession(true)" class="btn btn-green btn-full">Yes, Send Mail &amp; End Session</button>
+      <button type="button" onclick="confirmEndSession(false)" class="btn btn-danger btn-full">No, Just End Session</button>
+    </div>
+  </div>
+</div>
+
+<!-- Add New Semester Modal (Auto-Ends Old Semester) -->
+<div id="modal-new-sem" class="modal-overlay hidden">
+  <div class="modal-card" style="max-width:420px;">
+    <div class="modal-head">
+      <h3>Start New Semester</h3>
+      <button type="button" class="btn btn-ghost" onclick="closeModal('modal-new-sem')">✕</button>
+    </div>
+    <p style="font-size:0.76rem;color:var(--text-dim);margin-bottom:12px;">Starting a new semester automatically ends the previous active semester for this class (no end date needed).</p>
+    <div class="field"><label>Class</label><select id="ns-class" class="input-box"></select></div>
+    <div class="field"><label>Semester Name</label><input id="ns-name" placeholder="e.g. Sem 4 (Jan 2027)" class="input-box"></div>
+    <div class="field"><label>Start Date</label><input id="ns-start" type="date" class="input-box"></div>
+    <button type="button" onclick="saveNewSemester()" class="btn btn-primary btn-full">Start Semester</button>
+  </div>
+</div>
+
+<script src="js/app.js?v=8.9"></script>
 </body>
 </html>

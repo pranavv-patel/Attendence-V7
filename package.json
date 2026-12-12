@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v8",
-  "version": "8.8.0",
-  "description": "SmartQR Attendance v8.8 - Universal Loading Animations, Org-Level Security, Favicon, Admin Click-Load Tabs & Class-Wise Numeric Roll Sorting",
+  "version": "8.9.0",
+  "description": "SmartQR Attendance v8.9 - Sub-Admin Permissions Fix, End Session Mail Popup, Subject-Restricted Assignments & Auto-Ending Semesters",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"

@@ -9,7 +9,7 @@ let LAST_FAC_ROSTER_SIG = '';
 let LAST_CR_ROSTER_SIG = '';
 let LAST_EXPORT_ROWS = [];
 let ADM_EDIT_ATT = { sessionId: null, session: null, roster: [] };
-let FAC_ASGN = { list: [], current: null, roster: [] };
+let FAC_ASGN = { list: [], current: null, roster: [], allowedPairs: [], classes: [], subjects: [] };
 let STU_ATT_OK_TIMER = null;
 
 const LOADED_TABS = {
@@ -17,7 +17,7 @@ const LOADED_TABS = {
   admDashboard: false, admUsers: false, admAcademics: false, admSessions: false, admDevices: false, admExport: false
 };
 
-const ADM_STATE = { breakdown: [], users: [], classes: [], subjects: [], slots: [], faculty: [], sessions: [], students: [], records: [], deviceReqs: [], logs: [] };
+const ADM_STATE = { breakdown: [], users: [], classes: [], subjects: [], slots: [], faculty: [], semesters: [], sessions: [], students: [], records: [], deviceReqs: [], logs: [] };
 const FAC_STATE = { slots: [], classes: [], subjects: [], sessions: [], liveSession: null, roster: [], qrCount: 0 };
 const CR_STATE = { lectures: [], liveSession: null, roster: [], qrCount: 0 };
 
@@ -579,14 +579,29 @@ async function loadFacultyClasses(force = false) {
   `;
 }
 
+function onAsgnClassChange() {
+  const clsId = document.getElementById('asgn-class').value;
+  const allowedSubIds = new Set((FAC_ASGN.allowedPairs || []).filter(p => p.class_id === clsId).map(p => p.subject_id));
+  const subs = (FAC_ASGN.subjects || []).filter(s => allowedSubIds.has(s.id));
+  document.getElementById('asgn-subject').innerHTML = subs.length
+    ? subs.map(s => `<option value="${s.id}">${s.name} (${s.code})</option>`).join('')
+    : '<option value="">No assigned subjects</option>';
+}
+
 async function loadFacultyAssignments(force = false) {
-  if (!LOADED_TABS.facLiveSetup) await loadFacultyLiveSetup();
-  document.getElementById('asgn-class').innerHTML = (FAC_STATE.classes || []).map(c => `<option value="${c.id}">${c.name} (${c.code})</option>`).join('');
-  document.getElementById('asgn-subject').innerHTML = (FAC_STATE.subjects || []).map(s => `<option value="${s.id}">${s.name} (${s.code})</option>`).join('');
-  if (FAC_ASGN.list.length && !force) return;
+  if (FAC_ASGN.list.length && FAC_ASGN.allowedPairs.length && !force) return;
   const res = await api('faculty_assignments');
   if (!res.ok) return toast(res.error, true);
   FAC_ASGN.list = res.assignments || [];
+  FAC_ASGN.allowedPairs = res.allowed_pairs || [];
+  FAC_ASGN.classes = res.classes || [];
+  FAC_ASGN.subjects = res.subjects || [];
+  const allowedClsIds = new Set(FAC_ASGN.allowedPairs.map(p => p.class_id));
+  const myClasses = FAC_ASGN.classes.filter(c => allowedClsIds.has(c.id));
+  document.getElementById('asgn-class').innerHTML = myClasses.length
+    ? myClasses.map(c => `<option value="${c.id}">${c.name} (${c.code})</option>`).join('')
+    : '<option value="">No assigned classes</option>';
+  onAsgnClassChange();
   document.getElementById('fac-asgn-list').innerHTML = FAC_ASGN.list.length ? FAC_ASGN.list.map(a => `
     <div style="padding:14px;border-radius:12px;background:var(--bg-3);border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;">
       <div>
@@ -1007,6 +1022,19 @@ async function onFacultyManualTick(studentId, targetStatus, checked) {
   }
 }
 
+function promptEndFacultySession() {
+  if (!FAC_STATE.liveSession) return;
+  openModal('modal-end-sess-mail');
+}
+
+async function confirmEndSession(sendMail) {
+  closeModal('modal-end-sess-mail');
+  if (sendMail) {
+    await emailFacultySessionReport();
+  }
+  await closeActiveSession();
+}
+
 async function closeActiveSession() {
   const s = CURRENT_USER?.role === 'cr' ? CR_STATE.liveSession : FAC_STATE.liveSession;
   if (!s) return;
@@ -1014,11 +1042,6 @@ async function closeActiveSession() {
   clearSessionLoops();
   closeModal('modal-projector');
   toast('Session closed.');
-  if (SETTINGS.auto_email_enabled) {
-    const waitMs = Math.max(1, Number(SETTINGS.auto_email_delay_minutes) || 15) * 60 * 1000;
-    toast(`Auto-email scheduled in ${SETTINGS.auto_email_delay_minutes || 15} min.`);
-    setTimeout(() => { api('process_auto_emails'); }, waitMs + 2000);
-  }
   if (CURRENT_USER?.role === 'cr') { CR_STATE.liveSession = null; document.getElementById('cr-live-panel').classList.add('hidden'); await loadCRTodayLectures(true); }
   else { FAC_STATE.liveSession = null; document.getElementById('fac-live-panel').classList.add('hidden'); }
 }
@@ -1206,6 +1229,7 @@ function toggleFacultyPermsBox() {
   const role = document.getElementById('eu-role').value;
   document.getElementById('eu-fac-perms-box').classList.toggle('hidden', role !== 'faculty');
   document.getElementById('eu-fac-code-wrap').classList.toggle('hidden', role !== 'faculty');
+  document.getElementById('eu-adm-perms-box').classList.toggle('hidden', role !== 'admin');
 }
 
 function openEditUserById(id) {
@@ -1225,6 +1249,16 @@ function openEditUserById(id) {
   document.getElementById('fp-edit').checked = fp.can_edit_attendance !== false;
   document.getElementById('fp-gps').checked = fp.can_toggle_gps !== false;
   document.getElementById('fp-export').checked = fp.can_export_reports !== false;
+  const ap = u.admin_permissions || {};
+  document.getElementById('eap-users').checked = ap.manage_users !== false;
+  document.getElementById('eap-acad').checked = ap.manage_academics !== false;
+  document.getElementById('eap-tt').checked = ap.manage_timetable !== false;
+  document.getElementById('eap-proxy').checked = ap.assign_proxy !== false;
+  document.getElementById('eap-dev').checked = ap.approve_devices !== false;
+  document.getElementById('eap-geo').checked = ap.manage_geofence === true;
+  document.getElementById('eap-set').checked = ap.manage_settings === true;
+  document.getElementById('eap-rep').checked = ap.view_reports !== false;
+  document.getElementById('eap-adm').checked = ap.manage_admins === true;
   toggleFacultyPermsBox();
   openModal('modal-edit-user');
 }
@@ -1247,7 +1281,18 @@ async function saveEditedUser() {
     contact_no: document.getElementById('eu-contact').value, faculty_code: role === 'faculty' ? document.getElementById('eu-fac-code').value : undefined,
     class_id: document.getElementById('eu-class').value || null, new_password: document.getElementById('eu-pass').value,
     is_active: document.getElementById('eu-active').checked, reset_device: document.getElementById('eu-reset-dev').checked,
-    faculty_permissions
+    faculty_permissions,
+    admin_permissions: role === 'admin' ? {
+      manage_users: document.getElementById('eap-users').checked,
+      manage_academics: document.getElementById('eap-acad').checked,
+      manage_timetable: document.getElementById('eap-tt').checked,
+      assign_proxy: document.getElementById('eap-proxy').checked,
+      approve_devices: document.getElementById('eap-dev').checked,
+      manage_geofence: document.getElementById('eap-geo').checked,
+      manage_settings: document.getElementById('eap-set').checked,
+      view_reports: document.getElementById('eap-rep').checked,
+      manage_admins: document.getElementById('eap-adm').checked
+    } : undefined
   });
   if (!res.ok) return toast(res.error, true);
   closeModal('modal-edit-user'); toast('User updated!'); LOADED_TABS.admDashboard = false; await loadAdminUsers(true);
@@ -1367,7 +1412,7 @@ async function loadAdminAcademics(force = false) {
   if (!res.ok) return toast(res.error, true);
   LOADED_TABS.admAcademics = true;
   ADM_STATE.classes = res.classes || []; ADM_STATE.subjects = res.subjects || [];
-  ADM_STATE.slots = res.slots || []; ADM_STATE.faculty = res.faculty || [];
+  ADM_STATE.slots = res.slots || []; ADM_STATE.faculty = res.faculty || []; ADM_STATE.semesters = res.semesters || [];
 
   const cBadge = document.getElementById('adm-cls-count-badge'); if (cBadge) cBadge.textContent = ADM_STATE.classes.length;
   const sBadge = document.getElementById('adm-sub-count-badge'); if (sBadge) sBadge.textContent = ADM_STATE.subjects.length;
@@ -1392,6 +1437,7 @@ async function loadAdminAcademics(force = false) {
   document.getElementById('tt-primary-class').innerHTML = ADM_STATE.classes.map(c => `<option value="${c.id}">${c.name} (${c.code})</option>`).join('');
   document.getElementById('tt-subject').innerHTML = ADM_STATE.subjects.map(s => `<option value="${s.id}">${s.name} (${s.code})</option>`).join('');
   document.getElementById('tt-faculty').innerHTML = ADM_STATE.faculty.map(f => `<option value="${f.id}">${f.faculty_code ? '[' + f.faculty_code + '] ' : ''}${f.full_name}</option>`).join('');
+  populateMatrixSemDropdown();
   renderTimetableMatrix();
 }
 
@@ -1493,6 +1539,7 @@ async function saveTimetableSlot() {
   const res = await api('admin_save_timetable_slot', {
     slot_id: document.getElementById('tt-edit-slot-id').value || null,
     class_id: primaryClassId, class_ids: classIds,
+    semester_id: document.getElementById('matrix-sem-select')?.value || null,
     day_of_week: Number(document.getElementById('tt-day').value),
     start_time: document.getElementById('tt-start').value, end_time: document.getElementById('tt-end').value,
     subject_id: document.getElementById('tt-subject').value,
@@ -1507,10 +1554,50 @@ async function saveTimetableSlot() {
   await loadAdminAcademics(true);
 }
 
+function populateMatrixSemDropdown() {
+  const clsId = document.getElementById('matrix-class-select')?.value;
+  const sSel = document.getElementById('matrix-sem-select');
+  if (!sSel) return;
+  const sems = (ADM_STATE.semesters || []).filter(s => s.class_id === clsId);
+  if (!sems.length) {
+    sSel.innerHTML = '<option value="">All / Default Sem</option>';
+    return;
+  }
+  sSel.innerHTML = sems.map(s => `<option value="${s.id}">${s.sem_name} (${s.is_active ? 'Active · From ' + s.start_date : s.start_date + ' to ' + (s.end_date || '-')})</option>`).join('') + '<option value="">All Semesters</option>';
+  const active = sems.find(s => s.is_active);
+  if (active) sSel.value = active.id;
+}
+
+function onMatrixClassChange() {
+  populateMatrixSemDropdown();
+  renderTimetableMatrix();
+}
+
+function openNewSemesterModal() {
+  const clsId = document.getElementById('matrix-class-select')?.value || ADM_STATE.classes[0]?.id || '';
+  document.getElementById('ns-class').innerHTML = ADM_STATE.classes.map(c => `<option value="${c.id}" ${c.id === clsId ? 'selected' : ''}>${c.name} (${c.code})</option>`).join('');
+  document.getElementById('ns-name').value = '';
+  document.getElementById('ns-start').value = new Date().toISOString().slice(0, 10);
+  openModal('modal-new-sem');
+}
+
+async function saveNewSemester() {
+  const class_id = document.getElementById('ns-class').value;
+  const sem_name = document.getElementById('ns-name').value.trim();
+  const start_date = document.getElementById('ns-start').value;
+  if (!class_id || !sem_name) return toast('Select class and enter Semester name.', true);
+  const res = await api('admin_create_semester', { class_id, sem_name, start_date });
+  if (!res.ok) return toast(res.error, true);
+  closeModal('modal-new-sem');
+  toast(`Started ${sem_name}! Previous active semester ended automatically.`);
+  await loadAdminAcademics(true);
+}
+
 function renderTimetableMatrix() {
   const classId = document.getElementById('matrix-class-select')?.value;
   const days = [{ d: 1, l: 'Mon' }, { d: 2, l: 'Tue' }, { d: 3, l: 'Wed' }, { d: 4, l: 'Thu' }, { d: 5, l: 'Fri' }, { d: 6, l: 'Sat' }];
-  const cur = (ADM_STATE.slots || []).filter(sl => sl.is_current !== false && (!classId || (sl.class_ids || [sl.class_id]).includes(classId)));
+  const semId = document.getElementById('matrix-sem-select')?.value || '';
+  const cur = (ADM_STATE.slots || []).filter(sl => sl.is_current !== false && (!classId || (sl.class_ids || [sl.class_id]).includes(classId)) && (!semId || !sl.semester_id || sl.semester_id === semId));
   const wins = [...new Set(['09:00-10:00', '10:00-11:00', '11:00-12:00', '12:00-13:00', '14:00-15:00', '15:00-16:00', ...cur.map(s => `${s.start_time}-${s.end_time}`)])].sort();
   document.getElementById('tt-matrix-head').innerHTML = `<tr><th>Time</th>${days.map(x => `<th>${x.l}</th>`).join('')}</tr>`;
   document.getElementById('tt-matrix-body').innerHTML = wins.map(w => {
