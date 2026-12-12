@@ -236,6 +236,72 @@ async function getSmtpCreds() {
   return null;
 }
 
+async function getOtpSmtpCreds() {
+  const rows = await sbFetch('system_settings?id=eq.1&select=otp_mailer_enabled,otp_smtp_email,otp_smtp_app_password,smtp_email,smtp_app_password');
+  const cfg = rows[0] || {};
+  if (!cfg.otp_mailer_enabled) return { enabled: false, creds: null };
+  const otpEmail = (cfg.otp_smtp_email || '').trim();
+  const otpPass = (cfg.otp_smtp_app_password || '').trim();
+  if (otpEmail && otpPass) return { enabled: true, creds: { user: otpEmail, pass: otpPass } };
+  const fallback = await getSmtpCreds();
+  return { enabled: true, creds: fallback };
+}
+
+function formatISTDateTime() {
+  return new Date().toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true
+  }) + ' IST';
+}
+
+function maskEmail(email) {
+  const parts = String(email || '').split('@');
+  if (parts.length !== 2) return '***';
+  const name = parts[0];
+  const shown = name.length <= 2 ? name[0] + '*' : name.slice(0, 2) + '***';
+  return `${shown}@${parts[1]}`;
+}
+
+async function upsertLoginAlert({ alertType, targetUser, deviceOwner, deviceFp }) {
+  try {
+    const existing = await sbFetch(
+      `login_alerts?target_student_id=eq.${targetUser.id}&attempted_device_fp=eq.${encodeURIComponent(deviceFp)}&dismissed=eq.false&limit=1&select=id,attempt_count`
+    );
+    if (existing && existing[0]) {
+      await sbFetch(`login_alerts?id=eq.${existing[0].id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          alert_type: alertType,
+          device_owner_id: deviceOwner?.id || null,
+          device_owner_name: deviceOwner?.full_name || '',
+          device_owner_roll: deviceOwner?.roll_no || deviceOwner?.enrollment_no || '',
+          attempt_count: Number(existing[0].attempt_count || 1) + 1,
+          last_attempt_at: new Date().toISOString()
+        })
+      });
+    } else {
+      await sbFetch('login_alerts', {
+        method: 'POST',
+        body: JSON.stringify({
+          alert_type: alertType,
+          target_student_id: targetUser.id,
+          target_name: targetUser.full_name || '',
+          target_roll: targetUser.roll_no || targetUser.enrollment_no || '',
+          target_class_id: targetUser.class_id || null,
+          device_owner_id: deviceOwner?.id || null,
+          device_owner_name: deviceOwner?.full_name || '',
+          device_owner_roll: deviceOwner?.roll_no || deviceOwner?.enrollment_no || '',
+          attempted_device_fp: deviceFp,
+          attempt_count: 1,
+          dismissed: false,
+          last_attempt_at: new Date().toISOString()
+        })
+      });
+    }
+  } catch {}
+}
+
 async function nextCode(prefix, table, col) {
   const rows = await sbRpc('generate_next_code', { p_prefix: prefix, p_table: table, p_col: col });
   return typeof rows === 'string' ? rows : (rows?.code || `${prefix}-${Date.now().toString().slice(-3)}`);
@@ -273,12 +339,17 @@ module.exports = async (req, res) => {
       const dbPass = (s.smtp_app_password || '').trim();
       const envEmail = (process.env.SMTP_EMAIL || '').trim();
       const envPass = (process.env.SMTP_APP_PASSWORD || '').trim();
+      const otpEmail = (s.otp_smtp_email || '').trim();
+      const otpPass = (s.otp_smtp_app_password || '').trim();
       delete s.smtp_app_password;
+      delete s.otp_smtp_app_password;
       s.smtp_configured = Boolean((dbEmail && dbPass) || (envEmail && envPass));
+      s.otp_smtp_configured = Boolean(otpEmail && otpPass);
       if (!sess || sess.role !== 'admin') {
         delete s.campus_lat;
         delete s.campus_lng;
         delete s.smtp_email;
+        delete s.otp_smtp_email;
       }
       return res.json({ ok: true, settings: s, user: userRows[0] || null });
     }
@@ -293,12 +364,17 @@ module.exports = async (req, res) => {
       const envEmail = (process.env.SMTP_EMAIL || '').trim();
       const envPass = (process.env.SMTP_APP_PASSWORD || '').trim();
 
+      const otpEmail = (s.otp_smtp_email || '').trim();
+      const otpPass = (s.otp_smtp_app_password || '').trim();
       delete s.smtp_app_password;
+      delete s.otp_smtp_app_password;
       s.smtp_configured = Boolean((dbEmail && dbPass) || (envEmail && envPass));
+      s.otp_smtp_configured = Boolean(otpEmail && otpPass);
       if (!sess || sess.role !== 'admin') {
         delete s.campus_lat;
         delete s.campus_lng;
         delete s.smtp_email;
+        delete s.otp_smtp_email;
       }
       return res.json({ ok: true, settings: s });
     }
@@ -331,8 +407,43 @@ module.exports = async (req, res) => {
       }
 
       const u = authRes.user;
-      if ((u.role === 'student' || u.role === 'cr') && deviceFp && !u.device_fp) {
-        await sbFetch(`users?id=eq.${u.id}`, { method: 'PATCH', body: JSON.stringify({ device_fp: deviceFp }) });
+      if ((u.role === 'student' || u.role === 'cr') && deviceFp) {
+        // Check if this browser deviceFp is already bound to a DIFFERENT student/CR (Case B)
+        const otherOwners = await sbFetch(
+          `users?role=in.(student,cr)&is_active=eq.true&device_fp=eq.${encodeURIComponent(deviceFp)}&id=neq.${u.id}&limit=1&select=id,full_name,roll_no,enrollment_no,class_id`
+        );
+        const deviceOwner = otherOwners?.[0] || null;
+
+        if (u.device_fp && u.device_fp !== deviceFp) {
+          // Case A (or Case B if attempted from another student's bound device)
+          const alertType = deviceOwner ? 'CASE_B' : 'CASE_A';
+          await upsertLoginAlert({ alertType, targetUser: u, deviceOwner, deviceFp });
+          await logAudit('LOGIN_BLOCKED_' + alertType, u.id, `Blocked login for ${u.full_name} (${u.roll_no || u.enrollment_no || '-'}) from ${deviceOwner ? deviceOwner.full_name + "'s device" : 'unrecognized device'}`);
+          return res.status(403).json({
+            ok: false,
+            error: 'DEVICE_MISMATCH',
+            student_id: u.id,
+            message: deviceOwner
+              ? 'This device is already bound to another student. Unauthorized login attempt has been logged.'
+              : 'Your account is bound to another device. Submit a Device Change Request below if you switched phones.'
+          });
+        }
+
+        if (!u.device_fp && deviceOwner) {
+          // Case B: Unbound student trying to log in from another student's bound device
+          await upsertLoginAlert({ alertType: 'CASE_B', targetUser: u, deviceOwner, deviceFp });
+          await logAudit('LOGIN_BLOCKED_CASE_B', u.id, `1-Device-1-Student block: ${deviceOwner.full_name}'s device tried logging into ${u.full_name}`);
+          return res.status(403).json({
+            ok: false,
+            error: 'DEVICE_MISMATCH',
+            student_id: u.id,
+            message: 'This device is already registered to another student account (1 device = 1 student). This attempt has been logged.'
+          });
+        }
+
+        if (!u.device_fp) {
+          await sbFetch(`users?id=eq.${u.id}`, { method: 'PATCH', body: JSON.stringify({ device_fp: deviceFp }) });
+        }
       }
 
       setSessionCookie(req, res, { id: u.id, role: u.role, email: u.email, full_name: u.full_name });
@@ -354,6 +465,142 @@ module.exports = async (req, res) => {
         p_new_password: new_password
       });
       if (!r?.ok) return res.status(400).json({ ok: false, error: r?.error || 'Password update failed.' });
+      return res.json({ ok: true });
+    }
+
+    if (action === 'request_password_otp') {
+      if (!checkRateLimit(req, 'pw_otp', 5, 60000)) {
+        return res.status(429).json({ ok: false, error: 'Too many OTP requests. Please wait 1 minute.' });
+      }
+      const identifier = String(body.identifier || '').trim().toLowerCase();
+      if (!identifier) return res.status(400).json({ ok: false, error: 'Enter your Enrollment No, Faculty ID, or Email.' });
+
+      const otpCfg = await getOtpSmtpCreds();
+      if (!otpCfg.enabled) {
+        return res.status(403).json({ ok: false, error: 'Self-service OTP password reset is disabled by Admin.' });
+      }
+      if (!otpCfg.creds) {
+        return res.status(400).json({ ok: false, error: 'Authenticator Mailer SMTP is not configured by Admin.' });
+      }
+
+      const uRows = await sbFetch(
+        `users?is_active=eq.true&or=(email.ilike.${encodeURIComponent(identifier)},enrollment_no.ilike.${encodeURIComponent(identifier)},roll_no.ilike.${encodeURIComponent(identifier)},faculty_code.ilike.${encodeURIComponent(identifier)})&limit=1&select=id,email,full_name`
+      );
+      const u = uRows?.[0];
+      if (!u) return res.status(404).json({ ok: false, error: 'Account not found.' });
+      if (!u.email || !u.email.includes('@')) {
+        return res.status(400).json({ ok: false, error: 'No email address is registered on this account. Contact Admin.' });
+      }
+
+      const otpCode = String(crypto.randomInt(100000, 999999));
+      const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+      await sbFetch('password_otps', {
+        method: 'POST',
+        body: JSON.stringify({ user_id: u.id, email: u.email, otp_code: otpCode, expires_at: expiresAt })
+      });
+
+      const transporter = nodemailer.createTransport({ service: 'gmail', auth: otpCfg.creds });
+      await transporter.sendMail({
+        from: `"SmartQR Authenticator" <${otpCfg.creds.user}>`,
+        to: u.email,
+        subject: `SmartQR Password Reset OTP: ${otpCode}`,
+        text: `Hello ${u.full_name},
+
+Your 6-digit password reset OTP is: ${otpCode}
+
+This code expires in 5 minutes. If you did not request this, please ignore this email.`
+      });
+      await logAudit('OTP_SENT', u.id, `Password reset OTP sent to ${maskEmail(u.email)}`);
+      return res.json({ ok: true, masked_email: maskEmail(u.email) });
+    }
+
+    if (action === 'verify_password_otp_reset') {
+      if (!checkRateLimit(req, 'pw_verify', 10, 60000)) {
+        return res.status(429).json({ ok: false, error: 'Too many attempts. Please wait 1 minute.' });
+      }
+      const identifier = String(body.identifier || '').trim().toLowerCase();
+      const otpCode = String(body.otp_code || '').trim();
+      const newPassword = String(body.new_password || '');
+      if (!identifier || !otpCode || newPassword.length < 4) {
+        return res.status(400).json({ ok: false, error: 'Enter ID, 6-digit OTP, and a new password (min 4 chars).' });
+      }
+
+      const uRows = await sbFetch(
+        `users?is_active=eq.true&or=(email.ilike.${encodeURIComponent(identifier)},enrollment_no.ilike.${encodeURIComponent(identifier)},roll_no.ilike.${encodeURIComponent(identifier)},faculty_code.ilike.${encodeURIComponent(identifier)})&limit=1&select=id,full_name`
+      );
+      const u = uRows?.[0];
+      if (!u) return res.status(404).json({ ok: false, error: 'Account not found.' });
+
+      const otpRows = await sbFetch(`password_otps?user_id=eq.${u.id}&used=eq.false&order=created_at.desc&limit=1&select=*`);
+      const rec = otpRows?.[0];
+      if (!rec) return res.status(400).json({ ok: false, error: 'No active OTP found. Request a new code.' });
+      if (new Date(rec.expires_at).getTime() < Date.now()) {
+        return res.status(400).json({ ok: false, error: 'OTP expired. Request a new code.' });
+      }
+      if (Number(rec.attempts || 0) >= 3) {
+        return res.status(400).json({ ok: false, error: 'Too many wrong OTP attempts. Request a new code.' });
+      }
+      if (rec.otp_code !== otpCode) {
+        await sbFetch(`password_otps?id=eq.${rec.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ attempts: Number(rec.attempts || 0) + 1 })
+        });
+        return res.status(400).json({ ok: false, error: 'Invalid OTP code.' });
+      }
+
+      await sbFetch(`password_otps?id=eq.${rec.id}`, { method: 'PATCH', body: JSON.stringify({ used: true }) });
+      await sbRpc('rpc_admin_reset_password_v8', { p_user_id: u.id, p_new_password: newPassword });
+      await logAudit('PASSWORD_RESET_OTP', u.id, `Password reset via OTP for ${u.full_name}`);
+      return res.json({ ok: true });
+    }
+
+    if (action === 'faculty_login_alerts') {
+      const sess = requireRole(req, res, ['faculty', 'admin']);
+      if (!sess) return;
+      const [alerts, classes] = await Promise.all([
+        sbFetch('login_alerts?dismissed=eq.false&order=last_attempt_at.desc&limit=60&select=*'),
+        sbFetch('classes?select=id,name,code')
+      ]);
+      const clsMap = Object.fromEntries((classes || []).map(c => [c.id, c]));
+      const enriched = (alerts || []).map(a => ({
+        ...a,
+        class_name: clsMap[a.target_class_id]?.name || '',
+        class_code: clsMap[a.target_class_id]?.code || ''
+      }));
+      return res.json({ ok: true, alerts: enriched });
+    }
+
+    if (action === 'dismiss_login_alert') {
+      const sess = requireRole(req, res, ['faculty', 'admin']);
+      if (!sess) return;
+      const alertId = cleanNullableText(body.alert_id);
+      if (!alertId) return res.status(400).json({ ok: false, error: 'Missing alert_id.' });
+      await sbFetch(`login_alerts?id=eq.${alertId}`, { method: 'PATCH', body: JSON.stringify({ dismissed: true }) });
+      return res.json({ ok: true });
+    }
+
+    if (action === 'toggle_session_mail_timer') {
+      const sess = requireRole(req, res, ['faculty', 'admin']);
+      if (!sess) return;
+      await sbFetch(`attendance_sessions?id=eq.${body.session_id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ mail_timer_enabled: Boolean(body.mail_timer_enabled) })
+      });
+      return res.json({ ok: true });
+    }
+
+    if (action === 'admin_test_otp_smtp') {
+      const admin = await requireAdminPerm(req, res, 'manage_settings');
+      if (!admin) return;
+      const otpCfg = await getOtpSmtpCreds();
+      if (!otpCfg.creds) return res.status(400).json({ ok: false, error: 'Enable OTP Mailer and save Gmail & App Password first.' });
+      const transporter = nodemailer.createTransport({ service: 'gmail', auth: otpCfg.creds });
+      await transporter.sendMail({
+        from: `"SmartQR Authenticator" <${otpCfg.creds.user}>`,
+        to: admin.email || otpCfg.creds.user,
+        subject: 'SmartQR v9.0 Authenticator OTP Mailer — Active!',
+        text: `Authenticator OTP Mailer (${otpCfg.creds.user}) is configured and ready to send password reset OTPs.`
+      });
       return res.json({ ok: true });
     }
 
@@ -1121,7 +1368,12 @@ module.exports = async (req, res) => {
 
       const delayMs = Math.max(1, Number(cfg.auto_email_delay_minutes) || 15) * 60 * 1000;
       const cutoffIso = new Date(Date.now() - delayMs).toISOString();
-      const pending = await sbFetch(`attendance_sessions?is_active=eq.false&auto_email_sent=eq.false&closed_at=lte.${encodeURIComponent(cutoffIso)}&limit=10&select=*`);
+      const targetSessionId = cleanNullableText(body.session_id || req.query.session_id);
+      let pendingQuery = `attendance_sessions?is_active=eq.false&auto_email_sent=eq.false&closed_at=lte.${encodeURIComponent(cutoffIso)}`;
+      if (targetSessionId) pendingQuery += `&id=eq.${targetSessionId}`;
+      if (sess && sess.role === 'faculty') pendingQuery += `&faculty_id=eq.${sess.id}`;
+      pendingQuery += '&limit=10&select=*';
+      const pending = await sbFetch(pendingQuery);
       if (!pending || !pending.length) return res.json({ ok: true, sent: 0 });
 
       const [classes, subjects, faculty] = await Promise.all([
@@ -1136,11 +1388,19 @@ module.exports = async (req, res) => {
 
       let sentCount = 0;
       for (const s of pending) {
+        // Atomic Lock: claim auto_email_sent = true BEFORE sending so concurrent triggers can NEVER duplicate
+        const claimed = await sbFetch(`attendance_sessions?id=eq.${s.id}&auto_email_sent=eq.false`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            auto_email_sent: true,
+            email_sent_count: Number(s.email_sent_count || 0) + 1,
+            last_emailed_at: new Date().toISOString()
+          })
+        });
+        if (!claimed || !claimed.length) continue;
+
         const fac = facMap[s.faculty_id];
-        if (!fac?.email) {
-          await sbFetch(`attendance_sessions?id=eq.${s.id}`, { method: 'PATCH', body: JSON.stringify({ auto_email_sent: true }) });
-          continue;
-        }
+        if (!fac?.email) continue;
         const cIds = normalizeClassIds(s.class_id, s.class_ids);
         const classFilter = cIds.length === 1 ? `class_id=eq.${cIds[0]}` : `class_id=in.(${cIds.join(',')})`;
         const [students, recs] = await Promise.all([
@@ -1163,19 +1423,15 @@ ${arr.join(', ')}`;
         });
         const classLabel = cIds.map(id => clsMap[id]?.code || 'Class').join(' + ');
         const subName = subMap[s.subject_id]?.name || 'Subject';
+        const isUpdated = Number(s.email_sent_count || 0) > 0;
+        const subjPrefix = isUpdated ? '[UPDATED ATTENDANCE]' : '[Auto-Report]';
+        const updatedLine = isUpdated ? `Updated At: ${formatISTDateTime()}\n` : '';
         await transporter.sendMail({
           from: `"SmartQR Attendance" <${smtp.user}>`,
           to: fac.email,
-          subject: `[Auto-Report] ${s.session_code}: ${subName} | ${classLabel} (${s.session_date})`,
-          text: `Session: ${s.session_code}
-Date: ${s.session_date}
-Subject: ${subName}
-Classes: ${classLabel}
-
-Class-Wise Present / OD Roll Numbers:
-${blocks.length ? blocks.join('\n\n') : 'None'}`
+          subject: `${subjPrefix} ${s.session_code}: ${subName} | ${classLabel} (${s.session_date})`,
+          text: `${updatedLine}Session: ${s.session_code}\nDate: ${s.session_date}\nSubject: ${subName}\nClasses: ${classLabel}\n\nClass-Wise Present / OD Roll Numbers:\n${blocks.length ? blocks.join('\n\n') : 'None'}`
         });
-        await sbFetch(`attendance_sessions?id=eq.${s.id}`, { method: 'PATCH', body: JSON.stringify({ auto_email_sent: true }) });
         sentCount++;
       }
       return res.json({ ok: true, sent: sentCount });
@@ -1190,12 +1446,31 @@ ${blocks.length ? blocks.join('\n\n') : 'None'}`
       const smtp = await getSmtpCreds();
       if (!smtp) return res.status(400).json({ ok: false, error: 'Admin has not configured Gmail SMTP yet.' });
 
+      let subj = String(body.subject || 'Lecture Attendance Report').slice(0, 200);
+      let txt = String(body.text || '').slice(0, 20000);
+      const sessId = cleanNullableText(body.session_id);
+      if (sessId) {
+        const sRows = await sbFetch(`attendance_sessions?id=eq.${sessId}&select=id,email_sent_count`).catch(() => []);
+        const prevCount = Number(sRows?.[0]?.email_sent_count || 0);
+        if (prevCount > 0) {
+          if (!subj.startsWith('[UPDATED ATTENDANCE]')) subj = `[UPDATED ATTENDANCE] ${subj}`;
+          txt = `Updated At: ${formatISTDateTime()}\n${txt}`;
+        }
+        await sbFetch(`attendance_sessions?id=eq.${sessId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            auto_email_sent: true,
+            email_sent_count: prevCount + 1,
+            last_emailed_at: new Date().toISOString()
+          })
+        }).catch(() => {});
+      }
       const transporter = nodemailer.createTransport({ service: 'gmail', auth: smtp });
       await transporter.sendMail({
         from: `"SmartQR Attendance" <${smtp.user}>`,
         to: user.email,
-        subject: String(body.subject || 'Lecture Attendance Report').slice(0, 200),
-        text: String(body.text || '').slice(0, 20000)
+        subject: subj,
+        text: txt
       });
       return res.json({ ok: true });
     }
@@ -1573,10 +1848,33 @@ ${blocks.length ? blocks.join('\n\n') : 'None'}`
       d.setUTCDate(d.getUTCDate() - 1);
       const prevEnd = d.toISOString().slice(0, 10);
 
-      await sbFetch(`class_semesters?class_id=eq.${classId}&is_active=eq.true`, {
-        method: 'PATCH',
-        body: JSON.stringify({ is_active: false, end_date: prevEnd })
-      });
+      const activeSems = await sbFetch(`class_semesters?class_id=eq.${classId}&is_active=eq.true&select=id`);
+      if (activeSems && activeSems.length) {
+        await sbFetch(`class_semesters?class_id=eq.${classId}&is_active=eq.true`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_active: false, end_date: prevEnd })
+        });
+      }
+      // Auto-archive any legacy timetable slots (semester_id IS NULL) into an archived "Previous Sem" so they NEVER leak into the new semester
+      const legacySlots = await sbFetch(`timetable_slots?class_id=eq.${classId}&semester_id=is.null&select=id`);
+      if (legacySlots && legacySlots.length) {
+        const prevSemRows = await sbFetch('class_semesters', {
+          method: 'POST',
+          body: JSON.stringify({
+            class_id: classId,
+            sem_name: 'Previous Sem (Archived)',
+            start_date: prevEnd,
+            end_date: prevEnd,
+            is_active: false
+          })
+        });
+        if (prevSemRows?.[0]?.id) {
+          await sbFetch(`timetable_slots?class_id=eq.${classId}&semester_id=is.null`, {
+            method: 'PATCH',
+            body: JSON.stringify({ semester_id: prevSemRows[0].id })
+          });
+        }
+      }
 
       const created = await sbFetch('class_semesters', {
         method: 'POST',
@@ -1632,7 +1930,8 @@ ${blocks.length ? blocks.join('\n\n') : 'None'}`
           });
         }
       } else {
-        const existingCurrent = await sbFetch(`timetable_slots?class_id=eq.${mergedIds[0]}&day_of_week=eq.${dayOfWeek}&start_time=eq.${encodeURIComponent(startTime)}&is_current=eq.true&select=id,version_no`);
+        const semFilter = cleanNullableText(body.semester_id) ? `&semester_id=eq.${cleanNullableText(body.semester_id)}` : '&semester_id=is.null';
+        const existingCurrent = await sbFetch(`timetable_slots?class_id=eq.${mergedIds[0]}&day_of_week=eq.${dayOfWeek}&start_time=eq.${encodeURIComponent(startTime)}&is_current=eq.true${semFilter}&select=id,version_no`);
         if (existingCurrent && existingCurrent.length > 0) {
           const maxV = Math.max(...existingCurrent.map(x => Number(x.version_no || 1)));
           nextVersion = maxV + 1;

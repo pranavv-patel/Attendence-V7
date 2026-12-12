@@ -745,3 +745,118 @@ ALTER TABLE timetable_slots
 ALTER TABLE class_semesters ENABLE ROW LEVEL SECURITY;
 GRANT ALL PRIVILEGES ON TABLE class_semesters TO service_role;
 CREATE INDEX IF NOT EXISTS idx_class_semesters_cls ON class_semesters (class_id, is_active DESC, start_date DESC);
+
+-- ================= v9.0 UPGRADES =================
+-- 1. Dual-SMTP OTP Mailer & Privacy Policy URL on system_settings
+ALTER TABLE system_settings
+  ADD COLUMN IF NOT EXISTS privacy_policy_url TEXT DEFAULT '',
+  ADD COLUMN IF NOT EXISTS otp_mailer_enabled BOOLEAN DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS otp_smtp_email TEXT DEFAULT '',
+  ADD COLUMN IF NOT EXISTS otp_smtp_app_password TEXT DEFAULT '';
+
+-- 2. Email Update Tracking & Per-Session Mail Timer on attendance_sessions
+ALTER TABLE attendance_sessions
+  ADD COLUMN IF NOT EXISTS email_sent_count INT DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS last_emailed_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS mail_timer_enabled BOOLEAN DEFAULT TRUE;
+
+-- 3. Login Alerts Table (Case A: Bound Account Elsewhere, Case B: Shared Device / 1-Device-1-Student)
+CREATE TABLE IF NOT EXISTS login_alerts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  alert_type TEXT NOT NULL CHECK (alert_type IN ('CASE_A', 'CASE_B')),
+  target_student_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target_name TEXT DEFAULT '',
+  target_roll TEXT DEFAULT '',
+  target_class_id UUID REFERENCES classes(id) ON DELETE SET NULL,
+  device_owner_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  device_owner_name TEXT DEFAULT '',
+  device_owner_roll TEXT DEFAULT '',
+  attempted_device_fp TEXT DEFAULT '',
+  attempt_count INT NOT NULL DEFAULT 1,
+  dismissed BOOLEAN NOT NULL DEFAULT FALSE,
+  last_attempt_at TIMESTAMPTZ DEFAULT NOW(),
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 4. Password Reset OTPs Table (Authenticator Mailer)
+CREATE TABLE IF NOT EXISTS password_otps (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  otp_code TEXT NOT NULL,
+  attempts INT NOT NULL DEFAULT 0,
+  expires_at TIMESTAMPTZ NOT NULL,
+  used BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+ALTER TABLE login_alerts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE password_otps ENABLE ROW LEVEL SECURITY;
+GRANT ALL PRIVILEGES ON TABLE login_alerts TO service_role;
+GRANT ALL PRIVILEGES ON TABLE password_otps TO service_role;
+CREATE INDEX IF NOT EXISTS idx_login_alerts_active ON login_alerts (dismissed, last_attempt_at DESC);
+CREATE INDEX IF NOT EXISTS idx_password_otps_user ON password_otps (user_id, created_at DESC);
+
+-- 5. Update rpc_update_settings_v8 to support Privacy Policy URL & OTP Mailer
+CREATE OR REPLACE FUNCTION rpc_update_settings_v8(p_patch JSONB)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE
+  v_new_pass TEXT := NULLIF(TRIM(COALESCE(p_patch->>'smtp_app_password', '')), '');
+  v_clear_smtp BOOLEAN := COALESCE((p_patch->>'clear_smtp')::BOOLEAN, FALSE);
+  v_new_otp_pass TEXT := NULLIF(TRIM(COALESCE(p_patch->>'otp_smtp_app_password', '')), '');
+  v_clear_otp_smtp BOOLEAN := COALESCE((p_patch->>'clear_otp_smtp')::BOOLEAN, FALSE);
+BEGIN
+  UPDATE system_settings SET
+    app_title = COALESCE(NULLIF(TRIM(p_patch->>'app_title'), ''), app_title),
+    college_name = COALESCE(NULLIF(TRIM(p_patch->>'college_name'), ''), college_name),
+    login_subtitle = COALESCE(NULLIF(TRIM(p_patch->>'login_subtitle'), ''), login_subtitle),
+    logo_url = COALESCE(NULLIF(TRIM(p_patch->>'logo_url'), ''), logo_url),
+    primary_color = COALESCE(NULLIF(TRIM(p_patch->>'primary_color'), ''), primary_color),
+    privacy_policy_url = CASE
+      WHEN p_patch ? 'privacy_policy_url' THEN TRIM(COALESCE(p_patch->>'privacy_policy_url', ''))
+      ELSE privacy_policy_url
+    END,
+    default_theme = CASE
+      WHEN LOWER(TRIM(COALESCE(p_patch->>'default_theme', ''))) IN ('dark', 'light')
+      THEN LOWER(TRIM(p_patch->>'default_theme'))
+      ELSE default_theme
+    END,
+    qr_interval_seconds = COALESCE((p_patch->>'qr_interval_seconds')::INT, qr_interval_seconds),
+    poll_interval_seconds = COALESCE((p_patch->>'poll_interval_seconds')::INT, poll_interval_seconds),
+    max_merge_classes = COALESCE((p_patch->>'max_merge_classes')::INT, max_merge_classes),
+    auto_email_enabled = COALESCE((p_patch->>'auto_email_enabled')::BOOLEAN, auto_email_enabled),
+    auto_email_delay_minutes = COALESCE((p_patch->>'auto_email_delay_minutes')::INT, auto_email_delay_minutes),
+    otp_mailer_enabled = COALESCE((p_patch->>'otp_mailer_enabled')::BOOLEAN, otp_mailer_enabled),
+    session_timeout_minutes = COALESCE((p_patch->>'session_timeout_minutes')::INT, session_timeout_minutes),
+    enforce_lecture_time = COALESCE((p_patch->>'enforce_lecture_time')::BOOLEAN, enforce_lecture_time),
+    allow_extra_lectures = COALESCE((p_patch->>'allow_extra_lectures')::BOOLEAN, allow_extra_lectures),
+    geofence_enabled = COALESCE((p_patch->>'geofence_enabled')::BOOLEAN, geofence_enabled),
+    campus_lat = COALESCE((p_patch->>'campus_lat')::DOUBLE PRECISION, campus_lat),
+    campus_lng = COALESCE((p_patch->>'campus_lng')::DOUBLE PRECISION, campus_lng),
+    geofence_radius_meters = COALESCE((p_patch->>'geofence_radius_meters')::INT, geofence_radius_meters),
+    smtp_email = CASE
+      WHEN v_clear_smtp THEN ''
+      WHEN p_patch ? 'smtp_email' THEN TRIM(COALESCE(p_patch->>'smtp_email', ''))
+      ELSE smtp_email
+    END,
+    smtp_app_password = CASE
+      WHEN v_clear_smtp THEN ''
+      WHEN v_new_pass IS NOT NULL THEN REPLACE(v_new_pass, ' ', '')
+      ELSE smtp_app_password
+    END,
+    otp_smtp_email = CASE
+      WHEN v_clear_otp_smtp THEN ''
+      WHEN p_patch ? 'otp_smtp_email' THEN TRIM(COALESCE(p_patch->>'otp_smtp_email', ''))
+      ELSE otp_smtp_email
+    END,
+    otp_smtp_app_password = CASE
+      WHEN v_clear_otp_smtp THEN ''
+      WHEN v_new_otp_pass IS NOT NULL THEN REPLACE(v_new_otp_pass, ' ', '')
+      ELSE otp_smtp_app_password
+    END,
+    updated_at = NOW()
+  WHERE id = 1;
+
+  RETURN jsonb_build_object('ok', TRUE);
+END;
+$$;

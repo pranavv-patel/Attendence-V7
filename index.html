@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v8.9</title>
+<title>SmartQR Attendance v9.0</title>
 <link rel="icon" type="image/png" href="assets/logo.png">
 <link rel="apple-touch-icon" href="assets/logo.png">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -331,6 +331,13 @@
             <button type="button" class="pass-toggle" onclick="togglePass('login-pass', this)">SHOW</button>
           </div>
         </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:10px 0 14px;font-size:0.76rem;">
+          <label style="display:flex;align-items:center;gap:7px;cursor:pointer;color:var(--text-dim);">
+            <input id="login-privacy-consent" type="checkbox" style="width:15px;height:15px;accent-color:var(--accent);cursor:pointer;">
+            <span>I agree to the <a href="#" onclick="openPrivacyPolicy(event)" style="color:var(--accent);font-weight:700;text-decoration:underline;">Privacy Policy</a></span>
+          </label>
+          <button type="button" onclick="openForgotPassModal()" style="background:none;border:none;color:var(--accent);font-size:0.74rem;font-weight:700;cursor:pointer;">Forgot Password?</button>
+        </div>
         <button type="submit" id="login-btn" class="btn btn-primary btn-full">Sign In Securely</button>
       </form>
       <div id="device-mismatch-box" class="hidden" style="margin-top:16px;padding:12px;border-radius:10px;border:1px solid rgba(245,158,11,0.4);background:rgba(245,158,11,0.08);">
@@ -520,6 +527,7 @@
       <button type="button" class="nav-item" data-fac-tab="assignments" onclick="switchFacultyTab('assignments')">Assignments</button>
       <button type="button" class="nav-item" data-fac-tab="matrix" onclick="switchFacultyTab('matrix')">Past Lectures</button>
       <button type="button" class="nav-item" data-fac-tab="devices" onclick="switchFacultyTab('devices')">Device Requests</button>
+      <button type="button" class="nav-item" data-fac-tab="alerts" onclick="switchFacultyTab('alerts')">Login Alerts</button>
       <div class="sidebar-footer">
         <button type="button" class="btn btn-ghost btn-full" onclick="openChangePassModal()">Change Password</button>
         <button type="button" class="btn btn-danger btn-full" onclick="logoutUser()">Logout</button>
@@ -572,6 +580,10 @@
                   <div style="display:flex;align-items:center;gap:8px;padding:4px 10px;border-radius:9px;background:var(--bg-3);border:1px solid var(--border);">
                     <span style="font-size:0.74rem;font-weight:700;">GPS</span>
                     <label class="switch"><input id="fac-geo-toggle" type="checkbox" onchange="toggleFacultyGeo()"><span class="slider"></span></label>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;padding:4px 10px;border-radius:9px;background:var(--bg-3);border:1px solid var(--border);" title="ON: Send after delay · OFF: Send immediately on End Session">
+                    <span style="font-size:0.74rem;font-weight:700;">Mail Timer</span>
+                    <label class="switch"><input id="fac-mail-timer-toggle" type="checkbox" checked onchange="toggleFacultyMailTimer()"><span class="slider"></span></label>
                   </div>
                   <button type="button" onclick="openProjectorMode()" class="btn btn-ghost">Projector</button>
                   <button type="button" id="fac-pause-btn" onclick="togglePauseQr()" class="btn btn-amber">Pause QR</button>
@@ -680,6 +692,21 @@
             </div>
           </div>
         </div>
+      
+        <div class="page" id="fac-tab-alerts">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h3>Student Unauthorized Login Alerts (Case A &amp; Case B)</h3>
+                <small>Shows blocked attempts when a bound student account is accessed from another device or a shared student phone.</small>
+              </div>
+              <button type="button" onclick="loadFacultyLoginAlerts()" class="btn btn-primary">↻ Refresh Alerts</button>
+            </div>
+            <div id="fac-alerts-list" style="display:flex;flex-direction:column;gap:8px;">
+              <p style="color:var(--text-mute);font-size:0.82rem;">Click <strong>↻ Refresh Alerts</strong> to load login security alerts.</p>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -693,23 +720,26 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v8.9</small>
+          <small>Admin Console v9.0</small>
         </div>
       </div>
 
-      <div class="nav-label">Main</div>
-      <button type="button" class="nav-item active" data-adm-tab="dashboard" onclick="switchAdminTab('dashboard')">Dashboard & Breakdown</button>
-      <button type="button" class="nav-item" data-adm-tab="sessions" onclick="switchAdminTab('sessions')">Live & Proxy <span class="nav-badge" id="adm-live-badge">0</span></button>
+      <div class="nav-label">1. Daily Operations</div>
+      <button type="button" class="nav-item active" data-adm-tab="dashboard" onclick="switchAdminTab('dashboard')">Dashboard &amp; Breakdown</button>
+      <button type="button" class="nav-item" data-adm-tab="sessions" onclick="switchAdminTab('sessions')">Live &amp; Proxy <span class="nav-badge" id="adm-live-badge">0</span></button>
+      <button type="button" class="nav-item" data-adm-tab="devices" onclick="switchAdminTab('devices')">Alerts, Devices &amp; Logs</button>
 
-      <div class="nav-label">Management</div>
-      <button type="button" class="nav-item" data-adm-tab="users" onclick="switchAdminTab('users')">Users, CRs & Bulk CSV</button>
-      <button type="button" class="nav-item" data-adm-tab="academics" onclick="switchAdminTab('academics')">Classes & Timetable Matrix</button>
+      <div class="nav-label">2. Academics</div>
+      <button type="button" class="nav-item" data-adm-tab="academics" onclick="switchAdminTab('academics')">Classes, Sems &amp; Timetable</button>
 
-      <div class="nav-label">Reports & System</div>
+      <div class="nav-label">3. People &amp; Access</div>
+      <button type="button" class="nav-item" data-adm-tab="users" onclick="switchAdminTab('users')">Users, CRs &amp; Sub-Admins</button>
+
+      <div class="nav-label">4. System &amp; Security</div>
       <button type="button" class="nav-item" data-adm-tab="export" onclick="switchAdminTab('export')">Export Attendance (CSV/PDF)</button>
-      <button type="button" class="nav-item" data-adm-tab="devices" onclick="switchAdminTab('devices')">Devices & Audit Logs</button>
-      <button type="button" class="nav-item" data-adm-tab="performance" onclick="switchAdminTab('performance')">Performance &amp; Timers</button>
-      <button type="button" class="nav-item" data-adm-tab="settings" onclick="switchAdminTab('settings')">Settings (GPS, Class Geo &amp; SMTP)</button>
+      <button type="button" class="nav-item" data-adm-tab="mailers" onclick="switchAdminTab('mailers')">Mailers (Attendance &amp; OTP)</button>
+      <button type="button" class="nav-item" data-adm-tab="performance" onclick="switchAdminTab('performance')">Timers &amp; Performance</button>
+      <button type="button" class="nav-item" data-adm-tab="settings" onclick="switchAdminTab('settings')">Branding, Privacy &amp; GPS</button>
 
       <div class="sidebar-footer">
         <div class="user-chip">
@@ -913,8 +943,12 @@
           </div>
         </div>
 
-        <!-- Admin Tab 6: Devices & Audit Logs -->
+        <!-- Admin Tab 6: Alerts, Devices & Audit Logs -->
         <div class="page" id="adm-tab-devices">
+          <div class="panel">
+            <div class="panel-head"><h3>Unauthorized Login Alerts (Case A &amp; Case B)</h3></div>
+            <div id="adm-alerts-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+          </div>
           <div class="panel">
             <div class="panel-head"><h3>Pending Device Change Requests</h3></div>
             <div id="adm-dev-list" style="display:flex;flex-direction:column;gap:8px;"></div>
@@ -985,6 +1019,36 @@
           </div>
         </div>
 
+        <!-- Admin Tab: Dual-SMTP Mailers -->
+        <div class="page" id="adm-tab-mailers">
+          <div class="grid-2">
+            <div class="panel" style="margin-bottom:0;">
+              <div class="panel-head">
+                <div><h3>Mailer 1: Attendance Reports SMTP</h3><small>Sends lecture attendance &amp; [UPDATED ATTENDANCE] reports to faculty.</small></div>
+              </div>
+              <div class="field"><label>Sender Gmail</label><input id="mail1-email" placeholder="attendance@gmail.com" class="input-box"></div>
+              <div class="field"><label>16-Char App Password</label><input id="mail1-pass" type="password" placeholder="Leave blank to keep saved" class="input-box mono"></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" onclick="saveAdminMailers()" class="btn btn-primary">Save Mailer 1</button>
+                <button type="button" onclick="testAdminSmtp()" class="btn btn-ghost">Send Test Email</button>
+              </div>
+            </div>
+
+            <div class="panel" style="margin-bottom:0;">
+              <div class="panel-head">
+                <div><h3>Mailer 2: Authenticator OTP SMTP</h3><small>Sends 6-digit OTPs for Forgot Password resets (only when turned ON).</small></div>
+                <label class="switch"><input id="mail2-enabled" type="checkbox"><span class="slider"></span></label>
+              </div>
+              <div class="field"><label>Authenticator Gmail (Optional — falls back to Mailer 1 if blank)</label><input id="mail2-email" placeholder="auth-otp@gmail.com" class="input-box"></div>
+              <div class="field"><label>16-Char App Password</label><input id="mail2-pass" type="password" placeholder="Leave blank to keep saved" class="input-box mono"></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" onclick="saveAdminMailers()" class="btn btn-amber">Save OTP Mailer</button>
+                <button type="button" onclick="testAdminOtpSmtp()" class="btn btn-ghost">Send Test OTP</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Admin Tab 7: Settings -->
         <div class="page" id="adm-tab-settings">
           <div class="panel" style="max-width:860px;">
@@ -996,6 +1060,10 @@
               <div class="field"><label>App Title</label><input id="set-app-title" class="input-box"></div>
               <div class="field"><label>College Name</label><input id="set-college-name" class="input-box"></div>
               <div class="field"><label>Default Theme</label><select id="set-default-theme" class="input-box"><option value="dark">Dark Mode</option><option value="light">Light Mode</option></select></div>
+            </div>
+            <div class="field" style="margin-bottom:14px;">
+              <label>Privacy Policy Document URL (Optional — Leave blank for built-in Privacy Policy popup)</label>
+              <input id="set-privacy-url" placeholder="https://docs.google.com/document/d/..." class="input-box">
             </div>
 
             <div class="grid-3" style="margin-bottom:14px;align-items:end;">
@@ -1308,6 +1376,44 @@
   </div>
 </div>
 
-<script src="js/app.js?v=8.9"></script>
+<!-- Forgot Password OTP Modal -->
+<div id="modal-forgot-pass" class="modal-overlay hidden">
+  <div class="modal-card" style="max-width:410px;">
+    <div class="modal-head">
+      <h3>Forgot Password (OTP Reset)</h3>
+      <button type="button" class="btn btn-ghost" onclick="closeModal('modal-forgot-pass')">✕</button>
+    </div>
+    <div id="fp-step-1">
+      <p style="font-size:0.78rem;color:var(--text-dim);margin-bottom:12px;">Enter your Enrollment No, Faculty ID, or Email to receive a 6-digit OTP on your registered email.</p>
+      <div class="field"><label>ID / Enrollment No / Email</label><input id="fp-ident" class="input-box" placeholder="e.g. 240303105001 or FAC-001"></div>
+      <button type="button" id="fp-send-btn" onclick="requestPasswordOtp()" class="btn btn-primary btn-full">Send 6-Digit OTP</button>
+    </div>
+    <div id="fp-step-2" class="hidden">
+      <p id="fp-sent-msg" style="font-size:0.78rem;color:var(--green);margin-bottom:12px;font-weight:600;"></p>
+      <div class="field"><label>6-Digit OTP Code</label><input id="fp-otp" class="input-box mono" placeholder="123456" maxlength="6"></div>
+      <div class="field"><label>New Password</label><input id="fp-new-pass" type="password" class="input-box" placeholder="Min 4 characters"></div>
+      <button type="button" onclick="verifyPasswordOtpReset()" class="btn btn-green btn-full">Verify OTP &amp; Reset Password</button>
+    </div>
+  </div>
+</div>
+
+<!-- Built-in Privacy Policy Modal -->
+<div id="modal-privacy-policy" class="modal-overlay hidden">
+  <div class="modal-card" style="max-width:540px;">
+    <div class="modal-head">
+      <h3>Privacy Policy &amp; Data Consent</h3>
+      <button type="button" class="btn btn-ghost" onclick="closeModal('modal-privacy-policy')">✕</button>
+    </div>
+    <div style="font-size:0.82rem;color:var(--text-dim);line-height:1.55;display:flex;flex-direction:column;gap:10px;">
+      <p><strong>1. Data Collected:</strong> SmartQR Attendance stores your institutional profile (Name, Enrollment/Roll No, Class, and optional Email/Contact No) solely for academic attendance and assignment tracking.</p>
+      <p><strong>2. Anti-Proxy Device Binding:</strong> A randomly generated browser Device ID is bound to your account to prevent unauthorized proxy logins. Attempts to log in from unrecognized or shared student devices are logged for faculty review.</p>
+      <p><strong>3. Location (GPS) Verification:</strong> GPS coordinates are requested only during active classroom QR scans when Campus Geofencing is enabled by your institution, strictly to verify classroom proximity.</p>
+      <p><strong>4. Security:</strong> Passwords are encrypted using bcrypt hashing, and sessions are protected with signed HTTP-only cookies.</p>
+    </div>
+    <button type="button" onclick="document.getElementById('login-privacy-consent').checked=true;closeModal('modal-privacy-policy');" class="btn btn-primary btn-full" style="margin-top:16px;">I Understand &amp; Agree</button>
+  </div>
+</div>
+
+<script src="js/app.js?v=9.0"></script>
 </body>
 </html>

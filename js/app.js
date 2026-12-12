@@ -137,6 +137,8 @@ function resetLazyFlags() { Object.keys(LOADED_TABS).forEach(k => { LOADED_TABS[
 
 async function initApp() {
   document.getElementById('login-fp-code').textContent = getDeviceFp();
+  const consentEl = document.getElementById('login-privacy-consent');
+  if (consentEl && localStorage.getItem('sqr_privacy_ok') === '1') consentEl.checked = true;
   const res = await api('init');
   if (res.ok && res.settings) {
     SETTINGS = res.settings;
@@ -184,6 +186,9 @@ function routeToRole(user) {
 
 async function handleLogin(e) {
   e.preventDefault();
+  const consentEl = document.getElementById('login-privacy-consent');
+  if (consentEl && !consentEl.checked) return toast('Please agree to the Privacy Policy to sign in.', true);
+  localStorage.setItem('sqr_privacy_ok', '1');
   document.getElementById('device-mismatch-box').classList.add('hidden');
   const identifier = document.getElementById('login-id').value.trim();
   const password = document.getElementById('login-pass').value;
@@ -212,6 +217,51 @@ async function submitDeviceRequestFromLogin() {
   if (!r.ok) return toast(r.error, true);
   toast(r.message || 'Device request submitted!');
   document.getElementById('device-mismatch-box').classList.add('hidden');
+}
+
+
+function openPrivacyPolicy(e) {
+  if (e) e.preventDefault();
+  if (SETTINGS.privacy_policy_url && SETTINGS.privacy_policy_url.startsWith('http')) {
+    window.open(SETTINGS.privacy_policy_url, '_blank', 'noopener');
+  } else {
+    openModal('modal-privacy-policy');
+  }
+}
+
+function openForgotPassModal() {
+  if (!SETTINGS.otp_mailer_enabled) {
+    return toast('Self-service OTP reset is disabled by Admin. Contact your Admin or Faculty.', true);
+  }
+  document.getElementById('fp-ident').value = document.getElementById('login-id').value.trim();
+  document.getElementById('fp-otp').value = '';
+  document.getElementById('fp-new-pass').value = '';
+  document.getElementById('fp-step-1').classList.remove('hidden');
+  document.getElementById('fp-step-2').classList.add('hidden');
+  openModal('modal-forgot-pass');
+}
+
+async function requestPasswordOtp() {
+  const identifier = document.getElementById('fp-ident').value.trim();
+  if (!identifier) return toast('Enter your Enrollment No, Faculty ID, or Email.', true);
+  const btn = document.getElementById('fp-send-btn');
+  btn.disabled = true; btn.textContent = 'Sending OTP...';
+  const r = await api('request_password_otp', { identifier });
+  btn.disabled = false; btn.textContent = 'Send 6-Digit OTP';
+  if (!r.ok) return toast(r.error, true);
+  document.getElementById('fp-sent-msg').textContent = `6-digit OTP sent to ${r.masked_email}. Valid for 5 minutes.`;
+  document.getElementById('fp-step-1').classList.add('hidden');
+  document.getElementById('fp-step-2').classList.remove('hidden');
+}
+
+async function verifyPasswordOtpReset() {
+  const identifier = document.getElementById('fp-ident').value.trim();
+  const otp_code = document.getElementById('fp-otp').value.trim();
+  const new_password = document.getElementById('fp-new-pass').value;
+  const r = await api('verify_password_otp_reset', { identifier, otp_code, new_password });
+  if (!r.ok) return toast(r.error, true);
+  closeModal('modal-forgot-pass');
+  toast('Password reset successfully! Sign in with your new password.');
 }
 
 async function logoutUser() {
@@ -457,7 +507,8 @@ function copySessionRolls() {
 async function emailFacultySessionReport() {
   const payload = buildClassWiseEmailPayload();
   if (!payload) return;
-  const r = await api('email_attendance_self', { subject: payload.subjectLine, text: payload.bodyText });
+  const s = CURRENT_USER?.role === 'cr' ? CR_STATE.liveSession : FAC_STATE.liveSession;
+  const r = await api('email_attendance_self', { session_id: s?.id || null, subject: payload.subjectLine, text: payload.bodyText });
   if (!r.ok) return toast(r.error, true);
   toast('Class-wise report auto-emailed to your inbox!');
 }
@@ -521,10 +572,10 @@ async function crMarkSelfAttendance() {
 
 // ================= FACULTY PORTAL =================
 async function switchFacultyTab(tab) {
-  ['classes', 'live', 'assignments', 'matrix', 'devices'].forEach(t => document.getElementById(`fac-tab-${t}`).classList.toggle('active', t === tab));
+  ['classes', 'live', 'assignments', 'matrix', 'devices', 'alerts'].forEach(t => document.getElementById(`fac-tab-${t}`).classList.toggle('active', t === tab));
   document.querySelectorAll('[data-fac-tab]').forEach(b => b.classList.toggle('active', b.dataset.facTab === tab));
   document.getElementById('fac-sidebar').classList.remove('open');
-  const titles = { classes: 'My Classes <span>& Merged</span>', live: 'Live QR <span>& Roster</span>', assignments: 'Student <span>Assignments</span>', matrix: 'Past <span>Lectures</span>', devices: 'Device <span>Change Requests</span>' };
+  const titles = { classes: 'My Classes <span>& Merged</span>', live: 'Live QR <span>& Roster</span>', assignments: 'Student <span>Assignments</span>', matrix: 'Past <span>Lectures</span>', devices: 'Device <span>Change Requests</span>', alerts: 'Login <span>Security Alerts</span>' };
   document.getElementById('fac-page-title').innerHTML = titles[tab] || tab;
   if (tab === 'live' && !LOADED_TABS.facLiveSetup) await loadFacultyLiveSetup();
   else if (tab === 'classes' && !LOADED_TABS.facClasses) await loadFacultyClasses(false);
@@ -752,6 +803,54 @@ async function startFacultyLecture(sessionType) {
   } finally { STARTING_SESSION = false; }
 }
 
+
+function renderLoginAlertsList(containerId, alerts) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.innerHTML = (alerts || []).length ? alerts.map(a => {
+    const isCaseB = a.alert_type === 'CASE_B';
+    const badge = isCaseB ? '<span class="pill red">CASE B · SHARED DEVICE</span>' : '<span class="pill amber">CASE A · UNRECOGNIZED DEVICE</span>';
+    const actor = isCaseB && a.device_owner_name
+      ? `Attempted from <strong style="color:var(--red);">${a.device_owner_name} (${a.device_owner_roll || '-'})</strong>'s bound device`
+      : `Attempted from unrecognized browser <code class="mono">${a.attempted_device_fp || '-'}</code>`;
+    const when = a.last_attempt_at ? new Date(a.last_attempt_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '';
+    return `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:12px;border-radius:10px;background:var(--bg-3);border:1px solid var(--border);">
+        <div>
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:4px;">${badge} <span class="pill blue">${a.attempt_count || 1} attempt(s)</span> <span style="font-size:0.7rem;color:var(--text-mute);">${when}</span></div>
+          <div><strong>${a.target_name}</strong> (${a.target_roll || '-'}) ${a.class_code ? '· ' + a.class_code : ''}</div>
+          <div style="font-size:0.76rem;color:var(--text-dim);margin-top:2px;">${actor}</div>
+        </div>
+        <button type="button" onclick="dismissLoginAlert('${a.id}','${containerId}')" class="btn btn-ghost">Dismiss</button>
+      </div>
+    `;
+  }).join('') : '<p style="color:var(--text-mute);font-size:0.82rem;">No active unauthorized login alerts.</p>';
+}
+
+async function loadFacultyLoginAlerts() {
+  document.getElementById('fac-alerts-list').innerHTML = loadingHtml('Loading login alerts...');
+  const res = await api('faculty_login_alerts');
+  if (!res.ok) return toast(res.error, true);
+  renderLoginAlertsList('fac-alerts-list', res.alerts || []);
+}
+
+async function dismissLoginAlert(alertId, containerId) {
+  const r = await api('dismiss_login_alert', { alert_id: alertId });
+  if (!r.ok) return toast(r.error, true);
+  toast('Alert dismissed.');
+  if (containerId === 'fac-alerts-list') await loadFacultyLoginAlerts();
+  else await loadAdminDevicesLogs(true);
+}
+
+async function toggleFacultyMailTimer() {
+  if (!FAC_STATE.liveSession) return;
+  const checked = document.getElementById('fac-mail-timer-toggle').checked;
+  FAC_STATE.liveSession.mail_timer_enabled = checked;
+  const r = await api('toggle_session_mail_timer', { session_id: FAC_STATE.liveSession.id, mail_timer_enabled: checked });
+  if (!r.ok) return toast(r.error, true);
+  toast(checked ? `Mail Timer ON (${SETTINGS.auto_email_delay_minutes || 15}m delay)` : 'Mail Timer OFF (Immediate send on End Session)');
+}
+
 async function toggleFacultyGeo() {
   if (!FAC_STATE.liveSession) return;
   const checked = document.getElementById('fac-geo-toggle').checked;
@@ -918,6 +1017,8 @@ async function refreshSessionMonitorData(sessionId, mode) {
     document.getElementById('fac-live-code').textContent = s.session_code;
     document.getElementById('fac-live-title').textContent = `${s.subject_name} (${s.subject_code}) · ${s.class_label}`;
     document.getElementById('fac-geo-toggle').checked = s.geofence_override === true;
+    const mtEl = document.getElementById('fac-mail-timer-toggle');
+    if (mtEl) mtEl.checked = s.mail_timer_enabled !== false;
     if (LAST_RENDERED_NONCE !== `${s.id}:${s.current_nonce}`) {
       LAST_RENDERED_NONCE = `${s.id}:${s.current_nonce}`;
       renderQrElement('fac-qr-box', s.id, s.current_nonce);
@@ -1024,6 +1125,16 @@ async function onFacultyManualTick(studentId, targetStatus, checked) {
 
 function promptEndFacultySession() {
   if (!FAC_STATE.liveSession) return;
+  const mtOn = document.getElementById('fac-mail-timer-toggle')?.checked;
+  if (SETTINGS.auto_email_enabled && mtOn) {
+    const sid = FAC_STATE.liveSession.id;
+    const waitMs = Math.max(1, Number(SETTINGS.auto_email_delay_minutes) || 15) * 60 * 1000;
+    closeActiveSession().then(() => {
+      toast(`Session closed. Mail scheduled in ${SETTINGS.auto_email_delay_minutes || 15} min (this session only).`);
+      setTimeout(() => { api('process_auto_emails', { session_id: sid }); }, waitMs + 2000);
+    });
+    return;
+  }
   openModal('modal-end-sess-mail');
 }
 
@@ -1049,13 +1160,13 @@ async function closeActiveSession() {
 // ================= ADMIN PORTAL (LAZY TABS) =================
 async function switchAdminTab(tab) {
   CURRENT_ADMIN_TAB = tab;
-  ['dashboard', 'users', 'academics', 'sessions', 'export', 'devices', 'performance', 'settings'].forEach(t => document.getElementById(`adm-tab-${t}`).classList.toggle('active', t === tab));
+  ['dashboard', 'users', 'academics', 'sessions', 'export', 'devices', 'mailers', 'performance', 'settings'].forEach(t => document.getElementById(`adm-tab-${t}`).classList.toggle('active', t === tab));
   document.querySelectorAll('[data-adm-tab]').forEach(b => b.classList.toggle('active', b.dataset.admTab === tab));
   document.getElementById('adm-sidebar').classList.remove('open');
   const titles = {
     dashboard: 'Dashboard <span>Overview</span>', users: 'Users, CRs <span>& Bulk CSV</span>',
     academics: 'Classes <span>& Timetable Matrix</span>', sessions: 'Live Sessions <span>& Proxy</span>',
-    export: 'Export <span>Attendance Reports</span>', devices: 'Devices <span>& Audit Logs</span>', performance: 'Performance <span>& Timers</span>', settings: 'System <span>Settings & Geofence</span>'
+    export: 'Export <span>Attendance Reports</span>', devices: 'Alerts, Devices <span>& Audit Logs</span>', mailers: 'Dual-SMTP <span>Mailers</span>', performance: 'Timers <span>& Performance</span>', settings: 'System <span>Settings & Geofence</span>'
   };
   document.getElementById('adm-page-title').innerHTML = titles[tab] || tab;
   if (tab === 'dashboard' && !LOADED_TABS.admDashboard) await loadAdminDashboard(false);
@@ -1064,6 +1175,7 @@ async function switchAdminTab(tab) {
   else if (tab === 'sessions' && !LOADED_TABS.admSessions) await loadAdminSessions(false);
   else if (tab === 'export' && !LOADED_TABS.admExport) await loadAdminExportSetup(false);
   else if (tab === 'devices' && !LOADED_TABS.admDevices) await loadAdminDevicesLogs(false);
+  else if (tab === 'mailers') { populateAdminMailersForm(); }
   else if (tab === 'performance') { populateAdminPerformanceForm(); }
   else if (tab === 'settings') { populateAdminSettingsForm(); loadClassGeoList(); }
 }
@@ -1597,21 +1709,36 @@ function renderTimetableMatrix() {
   const classId = document.getElementById('matrix-class-select')?.value;
   const days = [{ d: 1, l: 'Mon' }, { d: 2, l: 'Tue' }, { d: 3, l: 'Wed' }, { d: 4, l: 'Thu' }, { d: 5, l: 'Fri' }, { d: 6, l: 'Sat' }];
   const semId = document.getElementById('matrix-sem-select')?.value || '';
-  const cur = (ADM_STATE.slots || []).filter(sl => sl.is_current !== false && (!classId || (sl.class_ids || [sl.class_id]).includes(classId)) && (!semId || !sl.semester_id || sl.semester_id === semId));
-  const wins = [...new Set(['09:00-10:00', '10:00-11:00', '11:00-12:00', '12:00-13:00', '14:00-15:00', '15:00-16:00', ...cur.map(s => `${s.start_time}-${s.end_time}`)])].sort();
-  document.getElementById('tt-matrix-head').innerHTML = `<tr><th>Time</th>${days.map(x => `<th>${x.l}</th>`).join('')}</tr>`;
+  const semObj = (ADM_STATE.semesters || []).find(s => s.id === semId);
+  const isArchived = semObj && semObj.is_active === false;
+
+  // Strict semester isolation: when a semester is selected, ONLY show slots belonging to THAT semester
+  const cur = (ADM_STATE.slots || []).filter(sl =>
+    sl.is_current !== false &&
+    (!classId || (sl.class_ids || [sl.class_id]).includes(classId)) &&
+    (!semId || sl.semester_id === semId)
+  );
+  // Dynamic real-time period rows: NO hardcoded empty hourly rows!
+  const wins = [...new Set(cur.map(s => `${s.start_time}-${s.end_time}`))].sort();
+  document.getElementById('tt-matrix-head').innerHTML = `<tr><th>Time ${isArchived ? '<span class="pill amber">ARCHIVED</span>' : ''}</th>${days.map(x => `<th>${x.l}</th>`).join('')}</tr>`;
+  if (!wins.length) {
+    document.getElementById('tt-matrix-body').innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text-mute);">No lectures scheduled in this semester yet. Click <strong>+ Add Lecture</strong> or <strong>Bulk Import Timetables</strong>.</td></tr>`;
+    return;
+  }
   document.getElementById('tt-matrix-body').innerHTML = wins.map(w => {
     const [st, et] = w.split('-');
     return `<tr><td class="mono" style="white-space:nowrap;">${w}</td>${days.map(day => {
       const m = cur.find(sl => Number(sl.day_of_week) === day.d && `${sl.start_time}-${sl.end_time}` === w);
-      if (!m) return `<td><button type="button" onclick="prefillMatrixSlot(${day.d},'${st}','${et}')" class="btn btn-ghost" style="width:100%;padding:6px;font-size:0.7rem;">+ Slot</button></td>`;
+      if (!m) return isArchived
+        ? `<td style="text-align:center;color:var(--text-mute);font-size:0.72rem;">—</td>`
+        : `<td style="text-align:center;"><button type="button" onclick="prefillMatrixSlot(${day.d},'${st}','${et}')" class="btn btn-ghost" style="padding:4px 10px;font-size:0.72rem;" title="Add lecture at ${w}">+</button></td>`;
       return `<td><div style="padding:8px;border-radius:8px;background:rgba(56,189,248,0.1);border:1px solid rgba(56,189,248,0.28);">
         <div style="font-weight:700;color:var(--text);font-size:0.78rem;">${m.subject_name} ${(m.class_ids || []).length > 1 ? '<span class="pill purple">MERGED</span>' : ''}</div>
         <div style="font-size:0.68rem;color:var(--text-dim);">${m.faculty_name} · v${m.version_no || 1}</div>
-        <div style="margin-top:4px;display:flex;gap:8px;">
-          <button type="button" onclick="editMatrixSlotById('${m.id}')"  style="background:none;border:none;color:var(--accent);font-size:0.7rem;font-weight:700;cursor:pointer;">Edit</button>
+        ${isArchived ? '' : `<div style="margin-top:4px;display:flex;gap:8px;">
+          <button type="button" onclick="editMatrixSlotById('${m.id}')" style="background:none;border:none;color:var(--accent);font-size:0.7rem;font-weight:700;cursor:pointer;">Edit</button>
           <button type="button" onclick="deleteAdminEntity('timetable_slots','${m.id}')" style="background:none;border:none;color:var(--red);font-size:0.7rem;font-weight:700;cursor:pointer;">Del</button>
-        </div>
+        </div>`}
       </div></td>`;
     }).join('')}</tr>`;
   }).join('');
@@ -1703,7 +1830,7 @@ async function forceCloseAdminSession(id) {
   if (SETTINGS.auto_email_enabled) {
     const waitMs = Math.max(1, Number(SETTINGS.auto_email_delay_minutes) || 15) * 60 * 1000;
     toast(`Auto-email scheduled in ${SETTINGS.auto_email_delay_minutes || 15} min.`);
-    setTimeout(() => { api('process_auto_emails'); }, waitMs + 2000);
+    setTimeout(() => { api('process_auto_emails', { session_id: id }); }, waitMs + 2000);
   } LOADED_TABS.admDashboard = false; await loadAdminSessions(true);
 }
 
@@ -1781,7 +1908,8 @@ async function loadAdminDevicesLogs(force = false) {
   if (LOADED_TABS.admDevices && !force) return;
   document.getElementById('adm-dev-list').innerHTML = loadingHtml('Loading device requests...');
   document.getElementById('adm-logs-list').innerHTML = loadingHtml('Loading audit logs...');
-  const res = await api('admin_tab_devices_logs');
+  const [res, alertRes] = await Promise.all([api('admin_tab_devices_logs'), api('faculty_login_alerts')]);
+  if (alertRes?.ok) renderLoginAlertsList('adm-alerts-list', alertRes.alerts || []);
   if (!res.ok) return toast(res.error, true);
   LOADED_TABS.admDevices = true;
   document.getElementById('adm-dev-list').innerHTML = (res.device_requests || []).length ? res.device_requests.map(r => `
@@ -1850,10 +1978,40 @@ async function triggerAutoEmailProcessor() {
   toast(r.sent ? `Sent ${r.sent} automated attendance email(s)!` : (r.message || 'No pending emails due right now.'));
 }
 
+
+function populateAdminMailersForm() {
+  document.getElementById('mail1-email').value = SETTINGS.smtp_email || '';
+  document.getElementById('mail1-pass').value = '';
+  document.getElementById('mail2-enabled').checked = Boolean(SETTINGS.otp_mailer_enabled);
+  document.getElementById('mail2-email').value = SETTINGS.otp_smtp_email || '';
+  document.getElementById('mail2-pass').value = '';
+}
+
+async function saveAdminMailers() {
+  const patch = {
+    smtp_email: document.getElementById('mail1-email').value,
+    smtp_app_password: document.getElementById('mail1-pass').value,
+    otp_mailer_enabled: document.getElementById('mail2-enabled').checked,
+    otp_smtp_email: document.getElementById('mail2-email').value,
+    otp_smtp_app_password: document.getElementById('mail2-pass').value
+  };
+  const r = await api('admin_save_settings', { patch });
+  if (!r.ok) return toast(r.error, true);
+  SETTINGS = { ...SETTINGS, ...patch };
+  toast('Mailer settings saved!');
+}
+
+async function testAdminOtpSmtp() {
+  const r = await api('admin_test_otp_smtp');
+  if (!r.ok) return toast(r.error, true);
+  toast('Authenticator OTP test email sent!');
+}
+
 function populateAdminSettingsForm() {
   document.getElementById('set-app-title').value = SETTINGS.app_title || '';
   document.getElementById('set-college-name').value = SETTINGS.college_name || '';
   document.getElementById('set-default-theme').value = SETTINGS.default_theme || 'dark';
+  document.getElementById('set-privacy-url').value = SETTINGS.privacy_policy_url || '';
   document.getElementById('set-geo-enabled').checked = Boolean(SETTINGS.geofence_enabled);
   document.getElementById('set-geo-lat').value = SETTINGS.campus_lat || '';
   document.getElementById('set-geo-lng').value = SETTINGS.campus_lng || '';
@@ -1867,6 +2025,7 @@ async function saveAdminSettings() {
     app_title: document.getElementById('set-app-title').value,
     college_name: document.getElementById('set-college-name').value,
     default_theme: document.getElementById('set-default-theme').value,
+    privacy_policy_url: document.getElementById('set-privacy-url').value.trim(),
     geofence_enabled: document.getElementById('set-geo-enabled').checked,
     campus_lat: document.getElementById('set-geo-lat').value || null,
     campus_lng: document.getElementById('set-geo-lng').value || null,

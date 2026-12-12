@@ -1,7 +1,7 @@
 {
-  "name": "smartqr-attendance-v8",
-  "version": "8.9.0",
-  "description": "SmartQR Attendance v8.9 - Sub-Admin Permissions Fix, End Session Mail Popup, Subject-Restricted Assignments & Auto-Ending Semesters",
+  "name": "smartqr-attendance-v9",
+  "version": "9.0.0",
+  "description": "SmartQR Attendance v9.0 - Dual-SMTP OTP Mailer, Login Alerts (Case A & B), Privacy Consent, Strict Semester Isolation, Dynamic Timetable Rows & Zero-Duplicate Scoped Emails",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"
