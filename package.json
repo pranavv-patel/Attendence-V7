@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v9",
-  "version": "9.0.0",
-  "description": "SmartQR Attendance v9.0 - Dual-SMTP OTP Mailer, Login Alerts (Case A & B), Privacy Consent, Strict Semester Isolation, Dynamic Timetable Rows & Zero-Duplicate Scoped Emails",
+  "version": "9.1.0",
+  "description": "SmartQR Attendance v9.1 - Collapsible 4-Group Admin Sidebar, Zero Duplicate Settings (Segregated Branding, Geo, Mailers, Timers) & Per-Faculty Custom Mail Timer",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"

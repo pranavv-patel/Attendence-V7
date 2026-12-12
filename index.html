@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v9.0</title>
+<title>SmartQR Attendance v9.1</title>
 <link rel="icon" type="image/png" href="assets/logo.png">
 <link rel="apple-touch-icon" href="assets/logo.png">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -126,6 +126,18 @@
   .sidebar-brand h2 { font-size: 0.94rem; font-weight: 700; line-height: 1.2; }
   .sidebar-brand h2 span { color: var(--accent); }
   .sidebar-brand small { font-size: 0.65rem; color: var(--text-mute); text-transform: uppercase; letter-spacing: 0.8px; }
+  .nav-group { margin-bottom: 6px; border-radius: 10px; }
+  .nav-group summary {
+    list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+    padding: 9px 10px; border-radius: 9px; font-size: 0.7rem; text-transform: uppercase;
+    letter-spacing: 0.9px; font-weight: 800; color: var(--text-dim); user-select: none;
+    background: rgba(148,163,184,0.06); border: 1px solid var(--border-2); transition: all 0.18s;
+  }
+  .nav-group summary::-webkit-details-marker { display: none; }
+  .nav-group summary:hover { color: var(--text); border-color: var(--accent); }
+  .nav-group summary .chev { font-size: 0.68rem; transition: transform 0.2s; color: var(--text-mute); }
+  .nav-group[open] summary .chev { transform: rotate(90deg); color: var(--accent); }
+  .nav-group-items { padding: 6px 0 2px 6px; display: flex; flex-direction: column; gap: 2px; }
   .nav-label { font-size: 0.62rem; text-transform: uppercase; letter-spacing: 1.2px; color: var(--text-mute); font-weight: 700; padding: 12px 10px 6px; }
   .nav-item {
     display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 9px;
@@ -720,26 +732,43 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v9.0</small>
+          <small>Admin Console v9.1</small>
         </div>
       </div>
 
-      <div class="nav-label">1. Daily Operations</div>
-      <button type="button" class="nav-item active" data-adm-tab="dashboard" onclick="switchAdminTab('dashboard')">Dashboard &amp; Breakdown</button>
-      <button type="button" class="nav-item" data-adm-tab="sessions" onclick="switchAdminTab('sessions')">Live &amp; Proxy <span class="nav-badge" id="adm-live-badge">0</span></button>
-      <button type="button" class="nav-item" data-adm-tab="devices" onclick="switchAdminTab('devices')">Alerts, Devices &amp; Logs</button>
+      <details class="nav-group" open>
+        <summary><span>1. Operations</span><span class="chev">▸</span></summary>
+        <div class="nav-group-items">
+          <button type="button" class="nav-item active" data-adm-tab="dashboard" onclick="switchAdminTab('dashboard')">Dashboard</button>
+          <button type="button" class="nav-item" data-adm-tab="sessions" onclick="switchAdminTab('sessions')">Live &amp; Proxy <span class="nav-badge" id="adm-live-badge">0</span></button>
+          <button type="button" class="nav-item" data-adm-tab="devices" onclick="switchAdminTab('devices')">Alerts, Devices &amp; Logs</button>
+        </div>
+      </details>
 
-      <div class="nav-label">2. Academics</div>
-      <button type="button" class="nav-item" data-adm-tab="academics" onclick="switchAdminTab('academics')">Classes, Sems &amp; Timetable</button>
+      <details class="nav-group">
+        <summary><span>2. Academics</span><span class="chev">▸</span></summary>
+        <div class="nav-group-items">
+          <button type="button" class="nav-item" data-adm-tab="academics" onclick="switchAdminTab('academics')">Classes, Sems &amp; Timetable</button>
+          <button type="button" class="nav-item" data-adm-tab="export" onclick="switchAdminTab('export')">Export Reports (CSV/PDF)</button>
+        </div>
+      </details>
 
-      <div class="nav-label">3. People &amp; Access</div>
-      <button type="button" class="nav-item" data-adm-tab="users" onclick="switchAdminTab('users')">Users, CRs &amp; Sub-Admins</button>
+      <details class="nav-group">
+        <summary><span>3. People &amp; Access</span><span class="chev">▸</span></summary>
+        <div class="nav-group-items">
+          <button type="button" class="nav-item" data-adm-tab="users" onclick="switchAdminTab('users')">Users, CRs &amp; Sub-Admins</button>
+        </div>
+      </details>
 
-      <div class="nav-label">4. System &amp; Security</div>
-      <button type="button" class="nav-item" data-adm-tab="export" onclick="switchAdminTab('export')">Export Attendance (CSV/PDF)</button>
-      <button type="button" class="nav-item" data-adm-tab="mailers" onclick="switchAdminTab('mailers')">Mailers (Attendance &amp; OTP)</button>
-      <button type="button" class="nav-item" data-adm-tab="performance" onclick="switchAdminTab('performance')">Timers &amp; Performance</button>
-      <button type="button" class="nav-item" data-adm-tab="settings" onclick="switchAdminTab('settings')">Branding, Privacy &amp; GPS</button>
+      <details class="nav-group">
+        <summary><span>4. System Settings</span><span class="chev">▸</span></summary>
+        <div class="nav-group-items">
+          <button type="button" class="nav-item" data-adm-tab="branding" onclick="switchAdminTab('branding')">Branding &amp; Privacy</button>
+          <button type="button" class="nav-item" data-adm-tab="geofence" onclick="switchAdminTab('geofence')">GPS &amp; Geofence</button>
+          <button type="button" class="nav-item" data-adm-tab="mailers" onclick="switchAdminTab('mailers')">Mailers (SMTP &amp; OTP)</button>
+          <button type="button" class="nav-item" data-adm-tab="performance" onclick="switchAdminTab('performance')">Timers &amp; Performance</button>
+        </div>
+      </details>
 
       <div class="sidebar-footer">
         <div class="user-chip">
@@ -999,29 +1028,62 @@
                 • Optimistic instant manual ticks
               </div>
             </div>
-            <div style="padding:14px;border-radius:12px;background:var(--bg-3);border:1px solid var(--border);margin-bottom:16px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
-                <div>
-                  <div style="font-size:0.82rem;font-weight:700;">Automated Lecture Attendance Email</div>
-                  <div style="font-size:0.72rem;color:var(--text-mute);">Automatically email class-wise roll numbers to faculty after a lecture closes.</div>
-                </div>
-                <label class="switch"><input id="perf-auto-email-on" type="checkbox"><span class="slider"></span></label>
-              </div>
-              <div class="field" style="margin:0;">
-                <label>Send Delay After Session Close (5–60 min): <span id="perf-email-delay-val" class="mono" style="color:var(--amber);">15m</span></label>
-                <input id="perf-email-delay" type="range" min="5" max="60" step="5" value="15" oninput="document.getElementById('perf-email-delay-val').textContent=this.value+'m'" style="width:100%;margin-top:6px;accent-color:var(--amber);cursor:pointer;">
-              </div>
-            </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
-              <button type="button" onclick="saveAdminPerformance()" class="btn btn-primary">Save Performance &amp; Timer Settings</button>
-              <button type="button" onclick="triggerAutoEmailProcessor()" class="btn btn-ghost">Run Auto-Email Check Now</button>
+              <button type="button" onclick="saveAdminPerformance()" class="btn btn-primary">Save Timers &amp; Performance</button>
             </div>
           </div>
         </div>
 
-        <!-- Admin Tab: Dual-SMTP Mailers -->
+        <!-- Admin Tab: Branding & Privacy -->
+        <div class="page" id="adm-tab-branding">
+          <div class="panel" style="max-width:780px;">
+            <div class="panel-head">
+              <div><h3>Branding, Default Theme &amp; Privacy Policy</h3><small>Customize your institution name, default theme, and login Privacy Policy link.</small></div>
+            </div>
+            <div class="grid-3" style="margin-bottom:14px;">
+              <div class="field"><label>App Title</label><input id="set-app-title" class="input-box"></div>
+              <div class="field"><label>College Name</label><input id="set-college-name" class="input-box"></div>
+              <div class="field"><label>Default Theme</label><select id="set-default-theme" class="input-box"><option value="dark">Dark Mode</option><option value="light">Light Mode</option></select></div>
+            </div>
+            <div class="field" style="margin-bottom:16px;">
+              <label>Privacy Policy Document URL (Optional — Leave blank for built-in Privacy Policy popup)</label>
+              <input id="set-privacy-url" placeholder="https://docs.google.com/document/d/..." class="input-box">
+            </div>
+            <button type="button" onclick="saveAdminBranding()" class="btn btn-primary">Save Branding &amp; Privacy</button>
+          </div>
+        </div>
+
+        <!-- Admin Tab: GPS & Geofence -->
+        <div class="page" id="adm-tab-geofence">
+          <div class="panel" style="max-width:860px;">
+            <div class="panel-head">
+              <div><h3>Campus-Wide GPS Geofence</h3><small>Set campus coordinates and radius, or capture your current GPS location.</small></div>
+              <button type="button" onclick="fillCurrentGps('set-geo-lat', 'set-geo-lng')" class="btn btn-amber">📍 Use My Current Location</button>
+            </div>
+            <div class="grid-4" style="margin-bottom:16px;align-items:end;">
+              <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:10px;background:var(--bg-3);border:1px solid var(--border);">
+                <span style="font-size:0.8rem;font-weight:700;">Enable GPS</span>
+                <label class="switch"><input id="set-geo-enabled" type="checkbox"><span class="slider"></span></label>
+              </div>
+              <div class="field" style="margin:0;"><label>Campus Latitude</label><input id="set-geo-lat" class="input-box mono"></div>
+              <div class="field" style="margin:0;"><label>Campus Longitude</label><input id="set-geo-lng" class="input-box mono"></div>
+              <div class="field" style="margin:0;"><label>Radius (Meters)</label><input id="set-geo-rad" type="number" class="input-box mono"></div>
+            </div>
+            <button type="button" onclick="saveAdminGeofence()" class="btn btn-primary">Save Campus GPS</button>
+          </div>
+
+          <div class="panel" style="max-width:860px;">
+            <div class="panel-head">
+              <div><h3>Individual Class Geofence Overrides</h3><small>Override campus GPS with custom building/classroom coordinates for specific classes.</small></div>
+              <button type="button" onclick="loadClassGeoList()" class="btn btn-ghost">↻ Refresh Classes</button>
+            </div>
+            <div id="adm-class-geo-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+          </div>
+        </div>
+
+        <!-- Admin Tab: Mailers (All Mailer & Auto-Email Settings in 1 Place) -->
         <div class="page" id="adm-tab-mailers">
-          <div class="grid-2">
+          <div class="grid-2" style="margin-bottom:16px;">
             <div class="panel" style="margin-bottom:0;">
               <div class="panel-head">
                 <div><h3>Mailer 1: Attendance Reports SMTP</h3><small>Sends lecture attendance &amp; [UPDATED ATTENDANCE] reports to faculty.</small></div>
@@ -1047,50 +1109,20 @@
               </div>
             </div>
           </div>
-        </div>
 
-        <!-- Admin Tab 7: Settings -->
-        <div class="page" id="adm-tab-settings">
           <div class="panel" style="max-width:860px;">
             <div class="panel-head">
-              <div><h3>Branding, Default Theme, Campus GPS &amp; Gmail SMTP</h3><small>Set campus-wide geofence coordinates or use your current GPS location.</small></div>
-              <button type="button" onclick="fillCurrentGps('set-geo-lat', 'set-geo-lng')" class="btn btn-amber">📍 Use My Current Location</button>
-            </div>
-            <div class="grid-3" style="margin-bottom:14px;">
-              <div class="field"><label>App Title</label><input id="set-app-title" class="input-box"></div>
-              <div class="field"><label>College Name</label><input id="set-college-name" class="input-box"></div>
-              <div class="field"><label>Default Theme</label><select id="set-default-theme" class="input-box"><option value="dark">Dark Mode</option><option value="light">Light Mode</option></select></div>
+              <div><h3>Automated Attendance Mail Timer (Global Default)</h3><small>Individual faculty can override or turn off their mail timer in Live QR (or Admin can set custom per-faculty timers in Users → Edit).</small></div>
+              <label class="switch"><input id="mail-auto-on" type="checkbox"><span class="slider"></span></label>
             </div>
             <div class="field" style="margin-bottom:14px;">
-              <label>Privacy Policy Document URL (Optional — Leave blank for built-in Privacy Policy popup)</label>
-              <input id="set-privacy-url" placeholder="https://docs.google.com/document/d/..." class="input-box">
-            </div>
-
-            <div class="grid-3" style="margin-bottom:14px;align-items:end;">
-              <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:10px;background:var(--bg-3);border:1px solid var(--border);">
-                <span style="font-size:0.8rem;font-weight:700;">Enable Campus GPS</span>
-                <label class="switch"><input id="set-geo-enabled" type="checkbox"><span class="slider"></span></label>
-              </div>
-              <div class="field" style="margin:0;"><label>Campus Latitude</label><input id="set-geo-lat" class="input-box mono"></div>
-              <div class="field" style="margin:0;"><label>Campus Longitude</label><input id="set-geo-lng" class="input-box mono"></div>
-            </div>
-            <div class="grid-3" style="margin-bottom:16px;">
-              <div class="field"><label>Radius (Meters)</label><input id="set-geo-rad" type="number" class="input-box mono"></div>
-              <div class="field"><label>Sender Gmail (Auto-Email)</label><input id="set-smtp-email" class="input-box"></div>
-              <div class="field"><label>16-Char App Password</label><input id="set-smtp-pass" type="password" class="input-box mono"></div>
+              <label>Default Send Delay After Session Close (5–60 min): <span id="mail-delay-val" class="mono" style="color:var(--amber);">15m</span></label>
+              <input id="mail-delay-slider" type="range" min="5" max="60" step="5" value="15" oninput="document.getElementById('mail-delay-val').textContent=this.value+'m'" style="width:100%;margin-top:6px;accent-color:var(--amber);cursor:pointer;">
             </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
-              <button type="button" onclick="saveAdminSettings()" class="btn btn-primary">Save Settings</button>
-              <button type="button" onclick="testAdminSmtp()" class="btn btn-ghost">Send Test Email</button>
+              <button type="button" onclick="saveAdminMailers()" class="btn btn-primary">Save All Mailer Settings</button>
+              <button type="button" onclick="triggerAutoEmailProcessor()" class="btn btn-ghost">Run Auto-Email Check Now</button>
             </div>
-          </div>
-
-          <div class="panel" style="max-width:860px;">
-            <div class="panel-head">
-              <div><h3>Individual Class Geofence Overrides</h3><small>Override campus GPS with custom building/classroom coordinates for specific classes.</small></div>
-              <button type="button" onclick="loadClassGeoList()" class="btn btn-ghost">↻ Load Classes</button>
-            </div>
-            <div id="adm-class-geo-list" style="display:flex;flex-direction:column;gap:10px;"></div>
           </div>
         </div>
       </div>
@@ -1179,6 +1211,12 @@
         <label><input type="checkbox" id="fp-edit"> Edit Attendance</label>
         <label><input type="checkbox" id="fp-gps"> Toggle GPS</label>
         <label><input type="checkbox" id="fp-export"> Export Reports</label>
+        <label><input type="checkbox" id="fp-mail-toggle"> Toggle Mail Timer</label>
+        <label><input type="checkbox" id="fp-mail-timer-on"> Mail Timer Default ON</label>
+      </div>
+      <div class="field">
+        <label>Custom Mail Delay for This Faculty (Minutes — Leave blank for Global Default)</label>
+        <input id="fp-mail-delay" type="number" min="0" max="120" placeholder="e.g. 10 (or 0 for immediate)" class="input-box mono">
       </div>
     </div>
 
@@ -1414,6 +1452,6 @@
   </div>
 </div>
 
-<script src="js/app.js?v=9.0"></script>
+<script src="js/app.js?v=9.1"></script>
 </body>
 </html>

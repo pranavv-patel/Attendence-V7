@@ -1018,7 +1018,11 @@ async function refreshSessionMonitorData(sessionId, mode) {
     document.getElementById('fac-live-title').textContent = `${s.subject_name} (${s.subject_code}) · ${s.class_label}`;
     document.getElementById('fac-geo-toggle').checked = s.geofence_override === true;
     const mtEl = document.getElementById('fac-mail-timer-toggle');
-    if (mtEl) mtEl.checked = s.mail_timer_enabled !== false;
+    const fp = CURRENT_USER?.faculty_permissions || {};
+    if (mtEl) {
+      mtEl.checked = s.mail_timer_enabled !== undefined && s.mail_timer_enabled !== null ? Boolean(s.mail_timer_enabled) : (fp.mail_timer_enabled !== false);
+      mtEl.disabled = fp.can_toggle_mail_timer === false;
+    }
     if (LAST_RENDERED_NONCE !== `${s.id}:${s.current_nonce}`) {
       LAST_RENDERED_NONCE = `${s.id}:${s.current_nonce}`;
       renderQrElement('fac-qr-box', s.id, s.current_nonce);
@@ -1125,13 +1129,17 @@ async function onFacultyManualTick(studentId, targetStatus, checked) {
 
 function promptEndFacultySession() {
   if (!FAC_STATE.liveSession) return;
+  const fp = CURRENT_USER?.faculty_permissions || {};
   const mtOn = document.getElementById('fac-mail-timer-toggle')?.checked;
-  if (SETTINGS.auto_email_enabled && mtOn) {
+  const customMin = (fp.custom_mail_delay !== undefined && fp.custom_mail_delay !== null && fp.custom_mail_delay !== '')
+    ? Number(fp.custom_mail_delay)
+    : (Number(SETTINGS.auto_email_delay_minutes) || 15);
+  if (SETTINGS.auto_email_enabled && mtOn && customMin > 0) {
     const sid = FAC_STATE.liveSession.id;
-    const waitMs = Math.max(1, Number(SETTINGS.auto_email_delay_minutes) || 15) * 60 * 1000;
+    const waitMs = customMin * 60 * 1000;
     closeActiveSession().then(() => {
-      toast(`Session closed. Mail scheduled in ${SETTINGS.auto_email_delay_minutes || 15} min (this session only).`);
-      setTimeout(() => { api('process_auto_emails', { session_id: sid }); }, waitMs + 2000);
+      toast(`Session closed. Mail scheduled in ${customMin} min (this session only).`);
+      setTimeout(() => { api('process_auto_emails', { session_id: sid, delay_minutes: customMin }); }, waitMs + 2000);
     });
     return;
   }
@@ -1160,13 +1168,13 @@ async function closeActiveSession() {
 // ================= ADMIN PORTAL (LAZY TABS) =================
 async function switchAdminTab(tab) {
   CURRENT_ADMIN_TAB = tab;
-  ['dashboard', 'users', 'academics', 'sessions', 'export', 'devices', 'mailers', 'performance', 'settings'].forEach(t => document.getElementById(`adm-tab-${t}`).classList.toggle('active', t === tab));
+  ['dashboard', 'users', 'academics', 'sessions', 'export', 'devices', 'branding', 'geofence', 'mailers', 'performance'].forEach(t => document.getElementById(`adm-tab-${t}`).classList.toggle('active', t === tab));
   document.querySelectorAll('[data-adm-tab]').forEach(b => b.classList.toggle('active', b.dataset.admTab === tab));
   document.getElementById('adm-sidebar').classList.remove('open');
   const titles = {
     dashboard: 'Dashboard <span>Overview</span>', users: 'Users, CRs <span>& Bulk CSV</span>',
     academics: 'Classes <span>& Timetable Matrix</span>', sessions: 'Live Sessions <span>& Proxy</span>',
-    export: 'Export <span>Attendance Reports</span>', devices: 'Alerts, Devices <span>& Audit Logs</span>', mailers: 'Dual-SMTP <span>Mailers</span>', performance: 'Timers <span>& Performance</span>', settings: 'System <span>Settings & Geofence</span>'
+    export: 'Export <span>Attendance Reports</span>', devices: 'Alerts, Devices <span>& Audit Logs</span>', branding: 'Branding <span>& Privacy</span>', geofence: 'GPS <span>& Geofence</span>', mailers: 'Mailers <span>(SMTP & OTP)</span>', performance: 'Timers <span>& Performance</span>'
   };
   document.getElementById('adm-page-title').innerHTML = titles[tab] || tab;
   if (tab === 'dashboard' && !LOADED_TABS.admDashboard) await loadAdminDashboard(false);
@@ -1175,9 +1183,10 @@ async function switchAdminTab(tab) {
   else if (tab === 'sessions' && !LOADED_TABS.admSessions) await loadAdminSessions(false);
   else if (tab === 'export' && !LOADED_TABS.admExport) await loadAdminExportSetup(false);
   else if (tab === 'devices' && !LOADED_TABS.admDevices) await loadAdminDevicesLogs(false);
+  else if (tab === 'branding') { populateAdminBrandingForm(); }
+  else if (tab === 'geofence') { populateAdminGeofenceForm(); loadClassGeoList(); }
   else if (tab === 'mailers') { populateAdminMailersForm(); }
   else if (tab === 'performance') { populateAdminPerformanceForm(); }
-  else if (tab === 'settings') { populateAdminSettingsForm(); loadClassGeoList(); }
 }
 
 async function refreshCurrentAdminTab() {
@@ -1187,7 +1196,7 @@ async function refreshCurrentAdminTab() {
   else if (CURRENT_ADMIN_TAB === 'sessions') await loadAdminSessions(true);
   else if (CURRENT_ADMIN_TAB === 'export') await loadAdminExportSetup(true);
   else if (CURRENT_ADMIN_TAB === 'devices') await loadAdminDevicesLogs(true);
-  else if (CURRENT_ADMIN_TAB === 'settings') await loadClassGeoList();
+  else if (CURRENT_ADMIN_TAB === 'geofence') await loadClassGeoList();
   toast('Tab refreshed!');
 }
 
@@ -1361,6 +1370,9 @@ function openEditUserById(id) {
   document.getElementById('fp-edit').checked = fp.can_edit_attendance !== false;
   document.getElementById('fp-gps').checked = fp.can_toggle_gps !== false;
   document.getElementById('fp-export').checked = fp.can_export_reports !== false;
+  document.getElementById('fp-mail-toggle').checked = fp.can_toggle_mail_timer !== false;
+  document.getElementById('fp-mail-timer-on').checked = fp.mail_timer_enabled !== false;
+  document.getElementById('fp-mail-delay').value = (fp.custom_mail_delay !== undefined && fp.custom_mail_delay !== null) ? fp.custom_mail_delay : '';
   const ap = u.admin_permissions || {};
   document.getElementById('eap-users').checked = ap.manage_users !== false;
   document.getElementById('eap-acad').checked = ap.manage_academics !== false;
@@ -1383,7 +1395,10 @@ async function saveEditedUser() {
     can_mark_od: document.getElementById('fp-od').checked,
     can_edit_attendance: document.getElementById('fp-edit').checked,
     can_toggle_gps: document.getElementById('fp-gps').checked,
-    can_export_reports: document.getElementById('fp-export').checked
+    can_export_reports: document.getElementById('fp-export').checked,
+    can_toggle_mail_timer: document.getElementById('fp-mail-toggle').checked,
+    mail_timer_enabled: document.getElementById('fp-mail-timer-on').checked,
+    custom_mail_delay: document.getElementById('fp-mail-delay').value !== '' ? Number(document.getElementById('fp-mail-delay').value) : null
   } : undefined;
 
   const res = await api('admin_update_user', {
@@ -1951,10 +1966,6 @@ function populateAdminPerformanceForm() {
   document.getElementById('perf-poll-val').textContent = pSec + 's';
   document.getElementById('perf-sess-timeout').value = SETTINGS.session_timeout_minutes || 60;
   document.getElementById('perf-max-merge').value = SETTINGS.max_merge_classes || 5;
-  document.getElementById('perf-auto-email-on').checked = Boolean(SETTINGS.auto_email_enabled);
-  const dMin = SETTINGS.auto_email_delay_minutes || 15;
-  document.getElementById('perf-email-delay').value = dMin;
-  document.getElementById('perf-email-delay-val').textContent = dMin + 'm';
 }
 
 async function saveAdminPerformance() {
@@ -1962,9 +1973,7 @@ async function saveAdminPerformance() {
     qr_interval_seconds: Number(document.getElementById('perf-qr-timer').value) || 15,
     poll_interval_seconds: Number(document.getElementById('perf-poll-timer').value) || 4,
     session_timeout_minutes: Number(document.getElementById('perf-sess-timeout').value) || 60,
-    max_merge_classes: Math.min(10, Math.max(2, Number(document.getElementById('perf-max-merge').value) || 5)),
-    auto_email_enabled: document.getElementById('perf-auto-email-on').checked,
-    auto_email_delay_minutes: Number(document.getElementById('perf-email-delay').value) || 15
+    max_merge_classes: Math.min(10, Math.max(2, Number(document.getElementById('perf-max-merge').value) || 5))
   };
   const r = await api('admin_save_settings', { patch });
   if (!r.ok) return toast(r.error, true);
@@ -1972,12 +1981,46 @@ async function saveAdminPerformance() {
   toast(`Saved! QR: ${patch.qr_interval_seconds}s · Poll: ${patch.poll_interval_seconds}s`);
 }
 
-async function triggerAutoEmailProcessor() {
-  const r = await api('process_auto_emails');
-  if (!r.ok) return toast(r.error, true);
-  toast(r.sent ? `Sent ${r.sent} automated attendance email(s)!` : (r.message || 'No pending emails due right now.'));
+function populateAdminBrandingForm() {
+  document.getElementById('set-app-title').value = SETTINGS.app_title || '';
+  document.getElementById('set-college-name').value = SETTINGS.college_name || '';
+  document.getElementById('set-default-theme').value = SETTINGS.default_theme || 'dark';
+  document.getElementById('set-privacy-url').value = SETTINGS.privacy_policy_url || '';
 }
 
+async function saveAdminBranding() {
+  const patch = {
+    app_title: document.getElementById('set-app-title').value,
+    college_name: document.getElementById('set-college-name').value,
+    default_theme: document.getElementById('set-default-theme').value,
+    privacy_policy_url: document.getElementById('set-privacy-url').value.trim()
+  };
+  const r = await api('admin_save_settings', { patch });
+  if (!r.ok) return toast(r.error, true);
+  SETTINGS = { ...SETTINGS, ...patch };
+  applyTheme(patch.default_theme);
+  toast('Branding & Privacy saved!');
+}
+
+function populateAdminGeofenceForm() {
+  document.getElementById('set-geo-enabled').checked = Boolean(SETTINGS.geofence_enabled);
+  document.getElementById('set-geo-lat').value = SETTINGS.campus_lat || '';
+  document.getElementById('set-geo-lng').value = SETTINGS.campus_lng || '';
+  document.getElementById('set-geo-rad').value = SETTINGS.geofence_radius_meters || 150;
+}
+
+async function saveAdminGeofence() {
+  const patch = {
+    geofence_enabled: document.getElementById('set-geo-enabled').checked,
+    campus_lat: document.getElementById('set-geo-lat').value || null,
+    campus_lng: document.getElementById('set-geo-lng').value || null,
+    geofence_radius_meters: document.getElementById('set-geo-rad').value || 150
+  };
+  const r = await api('admin_save_settings', { patch });
+  if (!r.ok) return toast(r.error, true);
+  SETTINGS = { ...SETTINGS, ...patch };
+  toast('Campus GPS settings saved!');
+}
 
 function populateAdminMailersForm() {
   document.getElementById('mail1-email').value = SETTINGS.smtp_email || '';
@@ -1985,6 +2028,10 @@ function populateAdminMailersForm() {
   document.getElementById('mail2-enabled').checked = Boolean(SETTINGS.otp_mailer_enabled);
   document.getElementById('mail2-email').value = SETTINGS.otp_smtp_email || '';
   document.getElementById('mail2-pass').value = '';
+  document.getElementById('mail-auto-on').checked = Boolean(SETTINGS.auto_email_enabled);
+  const dMin = SETTINGS.auto_email_delay_minutes || 15;
+  document.getElementById('mail-delay-slider').value = dMin;
+  document.getElementById('mail-delay-val').textContent = dMin + 'm';
 }
 
 async function saveAdminMailers() {
@@ -1993,51 +2040,26 @@ async function saveAdminMailers() {
     smtp_app_password: document.getElementById('mail1-pass').value,
     otp_mailer_enabled: document.getElementById('mail2-enabled').checked,
     otp_smtp_email: document.getElementById('mail2-email').value,
-    otp_smtp_app_password: document.getElementById('mail2-pass').value
+    otp_smtp_app_password: document.getElementById('mail2-pass').value,
+    auto_email_enabled: document.getElementById('mail-auto-on').checked,
+    auto_email_delay_minutes: Number(document.getElementById('mail-delay-slider').value) || 15
   };
   const r = await api('admin_save_settings', { patch });
   if (!r.ok) return toast(r.error, true);
   SETTINGS = { ...SETTINGS, ...patch };
-  toast('Mailer settings saved!');
+  toast('All Mailer settings saved!');
+}
+
+async function triggerAutoEmailProcessor() {
+  const r = await api('process_auto_emails');
+  if (!r.ok) return toast(r.error, true);
+  toast(r.sent ? `Sent ${r.sent} automated attendance email(s)!` : (r.message || 'No pending emails due right now.'));
 }
 
 async function testAdminOtpSmtp() {
   const r = await api('admin_test_otp_smtp');
   if (!r.ok) return toast(r.error, true);
   toast('Authenticator OTP test email sent!');
-}
-
-function populateAdminSettingsForm() {
-  document.getElementById('set-app-title').value = SETTINGS.app_title || '';
-  document.getElementById('set-college-name').value = SETTINGS.college_name || '';
-  document.getElementById('set-default-theme').value = SETTINGS.default_theme || 'dark';
-  document.getElementById('set-privacy-url').value = SETTINGS.privacy_policy_url || '';
-  document.getElementById('set-geo-enabled').checked = Boolean(SETTINGS.geofence_enabled);
-  document.getElementById('set-geo-lat').value = SETTINGS.campus_lat || '';
-  document.getElementById('set-geo-lng').value = SETTINGS.campus_lng || '';
-  document.getElementById('set-geo-rad').value = SETTINGS.geofence_radius_meters || 150;
-  document.getElementById('set-smtp-email').value = SETTINGS.smtp_email || '';
-  document.getElementById('set-smtp-pass').value = '';
-}
-
-async function saveAdminSettings() {
-  const patch = {
-    app_title: document.getElementById('set-app-title').value,
-    college_name: document.getElementById('set-college-name').value,
-    default_theme: document.getElementById('set-default-theme').value,
-    privacy_policy_url: document.getElementById('set-privacy-url').value.trim(),
-    geofence_enabled: document.getElementById('set-geo-enabled').checked,
-    campus_lat: document.getElementById('set-geo-lat').value || null,
-    campus_lng: document.getElementById('set-geo-lng').value || null,
-    geofence_radius_meters: document.getElementById('set-geo-rad').value || 150,
-    smtp_email: document.getElementById('set-smtp-email').value,
-    smtp_app_password: document.getElementById('set-smtp-pass').value
-  };
-  const r = await api('admin_save_settings', { patch });
-  if (!r.ok) return toast(r.error, true);
-  SETTINGS = { ...SETTINGS, ...patch };
-  applyTheme(patch.default_theme);
-  toast('Settings saved!');
 }
 
 async function testAdminSmtp() {

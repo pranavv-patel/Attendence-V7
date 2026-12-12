@@ -1366,7 +1366,8 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       const smtp = await getSmtpCreds();
       if (!smtp) return res.json({ ok: false, error: 'SMTP not configured.' });
 
-      const delayMs = Math.max(1, Number(cfg.auto_email_delay_minutes) || 15) * 60 * 1000;
+      const reqDelay = body.delay_minutes !== undefined ? Number(body.delay_minutes) : (Number(cfg.auto_email_delay_minutes) || 15);
+      const delayMs = Math.max(1, reqDelay) * 60 * 1000;
       const cutoffIso = new Date(Date.now() - delayMs).toISOString();
       const targetSessionId = cleanNullableText(body.session_id || req.query.session_id);
       let pendingQuery = `attendance_sessions?is_active=eq.false&auto_email_sent=eq.false&closed_at=lte.${encodeURIComponent(cutoffIso)}`;
