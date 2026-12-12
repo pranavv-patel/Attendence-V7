@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS system_settings (
   qr_interval_seconds INT DEFAULT 15,
   poll_interval_seconds INT DEFAULT 4,
   max_merge_classes INT DEFAULT 5,
+  auto_email_enabled BOOLEAN DEFAULT FALSE,
+  auto_email_delay_minutes INT DEFAULT 15,
   session_timeout_minutes INT DEFAULT 60,
   enforce_lecture_time BOOLEAN DEFAULT FALSE,
   allow_extra_lectures BOOLEAN DEFAULT TRUE,
@@ -58,6 +60,7 @@ CREATE TABLE IF NOT EXISTS users (
   role TEXT NOT NULL CHECK (role IN ('student', 'cr', 'faculty', 'admin')),
   faculty_code TEXT,
   email TEXT,
+  contact_no TEXT,
   enrollment_no TEXT,
   roll_no TEXT,
   full_name TEXT NOT NULL,
@@ -175,7 +178,9 @@ ALTER TABLE system_settings
   ADD COLUMN IF NOT EXISTS smtp_app_password TEXT DEFAULT '',
   ADD COLUMN IF NOT EXISTS allow_extra_lectures BOOLEAN DEFAULT TRUE,
   ADD COLUMN IF NOT EXISTS poll_interval_seconds INT DEFAULT 4,
-  ADD COLUMN IF NOT EXISTS max_merge_classes INT DEFAULT 5;
+  ADD COLUMN IF NOT EXISTS max_merge_classes INT DEFAULT 5,
+  ADD COLUMN IF NOT EXISTS auto_email_enabled BOOLEAN DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS auto_email_delay_minutes INT DEFAULT 15;
 
 ALTER TABLE classes
   ADD COLUMN IF NOT EXISTS semester TEXT DEFAULT '';
@@ -187,6 +192,7 @@ ALTER TABLE users
 
 ALTER TABLE users
   ADD COLUMN IF NOT EXISTS faculty_code TEXT,
+  ADD COLUMN IF NOT EXISTS contact_no TEXT,
   ADD COLUMN IF NOT EXISTS enrollment_no TEXT,
   ADD COLUMN IF NOT EXISTS is_super_admin BOOLEAN DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS admin_permissions JSONB DEFAULT '{
@@ -245,6 +251,7 @@ ALTER TABLE attendance_sessions
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_enrollment_unique ON users (LOWER(enrollment_no)) WHERE enrollment_no IS NOT NULL AND enrollment_no <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users (LOWER(email)) WHERE email IS NOT NULL AND email <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_faculty_code_unique ON users (LOWER(faculty_code)) WHERE faculty_code IS NOT NULL AND faculty_code <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_classes_code_unique ON classes (LOWER(code)) WHERE code IS NOT NULL AND code <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_subjects_code_unique ON subjects (LOWER(code)) WHERE code IS NOT NULL AND code <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_code_unique ON attendance_sessions (LOWER(session_code));
@@ -368,6 +375,7 @@ BEGIN
       'role', v_user.role,
       'faculty_code', v_user.faculty_code,
       'email', v_user.email,
+      'contact_no', v_user.contact_no,
       'enrollment_no', v_user.enrollment_no,
       'roll_no', v_user.roll_no,
       'full_name', v_user.full_name,
@@ -415,7 +423,8 @@ CREATE OR REPLACE FUNCTION rpc_admin_create_user_v8(
   p_class_id UUID,
   p_password TEXT,
   p_faculty_permissions JSONB DEFAULT NULL,
-  p_faculty_code TEXT DEFAULT NULL
+  p_faculty_code TEXT DEFAULT NULL,
+  p_contact_no TEXT DEFAULT NULL
 )
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER AS $$
 DECLARE
@@ -431,12 +440,13 @@ BEGIN
   END IF;
 
   INSERT INTO users (
-    role, faculty_code, email, enrollment_no, roll_no, full_name, class_id, password_hash, is_active, faculty_permissions
+    role, faculty_code, email, contact_no, enrollment_no, roll_no, full_name, class_id, password_hash, is_active, faculty_permissions
   )
   VALUES (
     v_role,
     v_fcode,
     NULLIF(TRIM(LOWER(p_email)), ''),
+    NULLIF(TRIM(p_contact_no), ''),
     NULLIF(TRIM(p_enrollment_no), ''),
     NULLIF(TRIM(p_roll_no), ''),
     TRIM(p_full_name),
@@ -575,6 +585,8 @@ BEGIN
     qr_interval_seconds = COALESCE((p_patch->>'qr_interval_seconds')::INT, qr_interval_seconds),
     poll_interval_seconds = COALESCE((p_patch->>'poll_interval_seconds')::INT, poll_interval_seconds),
     max_merge_classes = COALESCE((p_patch->>'max_merge_classes')::INT, max_merge_classes),
+    auto_email_enabled = COALESCE((p_patch->>'auto_email_enabled')::BOOLEAN, auto_email_enabled),
+    auto_email_delay_minutes = COALESCE((p_patch->>'auto_email_delay_minutes')::INT, auto_email_delay_minutes),
     session_timeout_minutes = COALESCE((p_patch->>'session_timeout_minutes')::INT, session_timeout_minutes),
     enforce_lecture_time = COALESCE((p_patch->>'enforce_lecture_time')::BOOLEAN, enforce_lecture_time),
     allow_extra_lectures = COALESCE((p_patch->>'allow_extra_lectures')::BOOLEAN, allow_extra_lectures),
@@ -612,8 +624,8 @@ GRANT EXECUTE ON FUNCTION rpc_verify_login_v8(TEXT, TEXT) TO postgres, service_r
 REVOKE ALL ON FUNCTION rpc_change_password_v8(UUID, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION rpc_change_password_v8(UUID, TEXT, TEXT) TO postgres, service_role;
 
-REVOKE ALL ON FUNCTION rpc_admin_create_user_v8(TEXT, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, JSONB, TEXT) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION rpc_admin_create_user_v8(TEXT, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, JSONB, TEXT) TO postgres, service_role;
+REVOKE ALL ON FUNCTION rpc_admin_create_user_v8(TEXT, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, JSONB, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION rpc_admin_create_user_v8(TEXT, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, JSONB, TEXT, TEXT) TO postgres, service_role;
 
 REVOKE ALL ON FUNCTION rpc_admin_reset_password_v8(UUID, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION rpc_admin_reset_password_v8(UUID, TEXT) TO postgres, service_role;
@@ -652,3 +664,47 @@ CREATE INDEX IF NOT EXISTS idx_att_sess_date_active ON attendance_sessions (sess
 CREATE INDEX IF NOT EXISTS idx_users_class_role_active ON users (class_id, role, is_active);
 CREATE INDEX IF NOT EXISTS idx_tt_day_current ON timetable_slots (day_of_week, is_current);
 CREATE INDEX IF NOT EXISTS idx_dev_req_status ON device_change_requests (status, created_at DESC);
+
+-- ================= v8.6 UPGRADES =================
+-- Multi-Faculty support on timetable_slots
+ALTER TABLE timetable_slots
+  ADD COLUMN IF NOT EXISTS faculty_ids UUID[] DEFAULT ARRAY[]::UUID[];
+
+UPDATE timetable_slots
+SET faculty_ids = ARRAY[faculty_id]
+WHERE (faculty_ids IS NULL OR cardinality(faculty_ids) = 0) AND faculty_id IS NOT NULL;
+
+-- Auto-Email tracking on attendance_sessions
+ALTER TABLE attendance_sessions
+  ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS auto_email_sent BOOLEAN DEFAULT FALSE;
+
+-- Faculty Assignments & Student Tick-Box Submissions
+CREATE TABLE IF NOT EXISTS assignments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  title TEXT NOT NULL,
+  description TEXT DEFAULT '',
+  class_id UUID NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  class_ids UUID[] DEFAULT ARRAY[]::UUID[],
+  subject_id UUID NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  faculty_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  due_date DATE,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS assignment_submissions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  assignment_id UUID NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+  student_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  submitted BOOLEAN DEFAULT TRUE,
+  remarks TEXT DEFAULT '',
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
+  UNIQUE(assignment_id, student_id)
+);
+
+ALTER TABLE assignments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE assignment_submissions ENABLE ROW LEVEL SECURITY;
+GRANT ALL PRIVILEGES ON TABLE assignments TO service_role;
+GRANT ALL PRIVILEGES ON TABLE assignment_submissions TO service_role;
+CREATE INDEX IF NOT EXISTS idx_asgn_fac ON assignments (faculty_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_asgn_sub_asgn ON assignment_submissions (assignment_id, student_id);

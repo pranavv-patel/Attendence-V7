@@ -9,6 +9,7 @@ let LAST_FAC_ROSTER_SIG = '';
 let LAST_CR_ROSTER_SIG = '';
 let LAST_EXPORT_ROWS = [];
 let ADM_EDIT_ATT = { sessionId: null, session: null, roster: [] };
+let FAC_ASGN = { list: [], current: null, roster: [] };
 let STU_ATT_OK_TIMER = null;
 
 const LOADED_TABS = {
@@ -148,7 +149,7 @@ function routeToRole(user) {
   } else if (user.role === 'faculty') {
     showScreen('faculty');
     document.getElementById('fac-sidebar-meta').textContent = `${user.faculty_code || 'FAC'} · ${user.full_name}`;
-    switchFacultyTab('live');
+    switchFacultyTab('classes');
   } else if (user.role === 'admin') {
     showScreen('admin');
     document.getElementById('adm-chip-name').textContent = user.full_name;
@@ -495,13 +496,14 @@ async function crMarkSelfAttendance() {
 
 // ================= FACULTY PORTAL =================
 async function switchFacultyTab(tab) {
-  ['live', 'classes', 'matrix', 'devices'].forEach(t => document.getElementById(`fac-tab-${t}`).classList.toggle('active', t === tab));
+  ['classes', 'live', 'assignments', 'matrix', 'devices'].forEach(t => document.getElementById(`fac-tab-${t}`).classList.toggle('active', t === tab));
   document.querySelectorAll('[data-fac-tab]').forEach(b => b.classList.toggle('active', b.dataset.facTab === tab));
   document.getElementById('fac-sidebar').classList.remove('open');
-  const titles = { live: 'Live QR <span>& Roster</span>', classes: 'My Classes <span>& Merged</span>', matrix: 'Past <span>Lectures</span>', devices: 'Device <span>Change Requests</span>' };
+  const titles = { classes: 'My Classes <span>& Merged</span>', live: 'Live QR <span>& Roster</span>', assignments: 'Student <span>Assignments</span>', matrix: 'Past <span>Lectures</span>', devices: 'Device <span>Change Requests</span>' };
   document.getElementById('fac-page-title').innerHTML = titles[tab] || tab;
   if (tab === 'live' && !LOADED_TABS.facLiveSetup) await loadFacultyLiveSetup();
   else if (tab === 'classes' && !LOADED_TABS.facClasses) await loadFacultyClasses(false);
+  else if (tab === 'assignments') await loadFacultyAssignments(false);
   else if (tab === 'matrix' && !LOADED_TABS.facMatrix) await loadFacultyMatrix(false);
 }
 
@@ -549,6 +551,111 @@ async function loadFacultyClasses(force = false) {
       <div class="grid-3">${yestSlots.length ? renderCards(yestSlots) : '<p style="color:var(--text-mute);font-size:0.82rem;">No lectures scheduled for yesterday.</p>'}</div>
     </div>
   `;
+}
+
+async function loadFacultyAssignments(force = false) {
+  if (!LOADED_TABS.facLiveSetup) await loadFacultyLiveSetup();
+  document.getElementById('asgn-class').innerHTML = (FAC_STATE.classes || []).map(c => `<option value="${c.id}">${c.name} (${c.code})</option>`).join('');
+  document.getElementById('asgn-subject').innerHTML = (FAC_STATE.subjects || []).map(s => `<option value="${s.id}">${s.name} (${s.code})</option>`).join('');
+  if (FAC_ASGN.list.length && !force) return;
+  const res = await api('faculty_assignments');
+  if (!res.ok) return toast(res.error, true);
+  FAC_ASGN.list = res.assignments || [];
+  document.getElementById('fac-asgn-list').innerHTML = FAC_ASGN.list.length ? FAC_ASGN.list.map(a => `
+    <div style="padding:14px;border-radius:12px;background:var(--bg-3);border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;">
+      <div>
+        <div style="font-weight:700;">${a.title}</div>
+        <div style="font-size:0.74rem;color:var(--text-dim);">${a.subject_name} · ${a.class_label} ${a.due_date ? '· Due ' + a.due_date : ''}</div>
+        <div style="margin-top:5px;"><span class="pill green">${a.submitted_count} Submitted</span></div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button type="button" onclick="openAssignmentRoster('${a.id}')" class="btn btn-primary">Open Roster</button>
+        <button type="button" onclick="deleteFacultyAssignment('${a.id}')" class="btn btn-danger" style="padding:8px 10px;">Del</button>
+      </div>
+    </div>
+  `).join('') : '<p style="color:var(--text-mute);font-size:0.82rem;">No assignments created yet.</p>';
+}
+
+async function createFacultyAssignment() {
+  const title = document.getElementById('asgn-title').value.trim();
+  if (!title) return toast('Enter assignment title.', true);
+  const res = await api('faculty_create_assignment', {
+    title,
+    description: document.getElementById('asgn-desc').value.trim(),
+    class_id: document.getElementById('asgn-class').value,
+    subject_id: document.getElementById('asgn-subject').value,
+    due_date: document.getElementById('asgn-due').value || null
+  });
+  if (!res.ok) return toast(res.error, true);
+  document.getElementById('asgn-title').value = '';
+  document.getElementById('asgn-desc').value = '';
+  toast('Assignment created!');
+  await loadFacultyAssignments(true);
+}
+
+async function deleteFacultyAssignment(id) {
+  const r = await api('faculty_delete_assignment', { assignment_id: id });
+  if (!r.ok) return toast(r.error, true);
+  toast('Assignment deleted.');
+  await loadFacultyAssignments(true);
+}
+
+async function openAssignmentRoster(id) {
+  const res = await api('faculty_assignment_roster', { assignment_id: id });
+  if (!res.ok) return toast(res.error, true);
+  FAC_ASGN.current = res.assignment;
+  FAC_ASGN.roster = res.roster || [];
+  document.getElementById('asgn-m-title').textContent = res.assignment.title;
+  document.getElementById('asgn-m-search').value = '';
+  renderAssignmentRoster();
+  openModal('modal-asgn-roster');
+}
+
+function renderAssignmentRoster() {
+  const q = (document.getElementById('asgn-m-search')?.value || '').trim().toLowerCase();
+  const total = FAC_ASGN.roster.length;
+  const done = FAC_ASGN.roster.filter(x => x.submitted).length;
+  document.getElementById('asgn-m-sub').textContent = `${FAC_ASGN.current?.subject_name || ''} · ${FAC_ASGN.current?.class_label || ''} · ${done} / ${total} Submitted`;
+  const list = sortRosterByClassAndRoll(
+    FAC_ASGN.roster.filter(st => !q || (st.roll_no || '').toLowerCase().includes(q) || (st.enrollment_no || '').toLowerCase().includes(q) || (st.full_name || '').toLowerCase().includes(q)),
+    FAC_ASGN.current?.class_ids
+  );
+  document.getElementById('asgn-m-tbody').innerHTML = list.length ? list.map(st => `
+    <tr>
+      <td class="mono"><strong>${st.roll_no || '-'}</strong> <span style="color:var(--text-mute);">(${st.enrollment_no || '-'})</span></td>
+      <td><strong>${st.full_name}</strong></td>
+      <td>${st.class_code || st.class_name || '-'}</td>
+      <td><input type="checkbox" ${st.submitted ? 'checked' : ''} onchange="onAssignmentTick('${st.id}', this.checked)" style="width:18px;height:18px;cursor:pointer;"></td>
+      <td><span class="pill ${st.submitted ? 'green' : 'amber'}">${st.submitted ? 'Submitted' : 'Pending'}</span></td>
+    </tr>
+  `).join('') : '<tr><td colspan="5" style="text-align:center;">No students found.</td></tr>';
+}
+
+async function onAssignmentTick(studentId, checked) {
+  if (!FAC_ASGN.current) return;
+  const row = FAC_ASGN.roster.find(x => x.id === studentId);
+  const prev = row ? row.submitted : false;
+  if (row) { row.submitted = checked; renderAssignmentRoster(); }
+  const r = await api('faculty_toggle_assignment_submission', { assignment_id: FAC_ASGN.current.id, student_id: studentId, submitted: checked });
+  if (!r.ok) {
+    if (row) { row.submitted = prev; renderAssignmentRoster(); }
+    return toast(r.error, true);
+  }
+}
+
+function copyPendingAssignmentRolls() {
+  const pending = sortRosterByClassAndRoll(FAC_ASGN.roster.filter(x => !x.submitted), FAC_ASGN.current?.class_ids);
+  if (!pending.length) return toast('Everyone has submitted!');
+  const text = pending.map(x => `${x.roll_no || x.enrollment_no} (${x.full_name})`).join(', ');
+  navigator.clipboard?.writeText(text);
+  toast(`Copied ${pending.length} pending students!`);
+}
+
+function downloadAssignmentCsv() {
+  if (!FAC_ASGN.current) return;
+  const sorted = sortRosterByClassAndRoll(FAC_ASGN.roster, FAC_ASGN.current.class_ids);
+  const rows = [['Class', 'Roll No', 'Enrollment', 'Name', 'Status'], ...sorted.map(x => [x.class_code || '-', x.roll_no || '-', x.enrollment_no || '-', x.full_name, x.submitted ? 'Submitted' : 'Pending'])];
+  downloadCsvFile(`${FAC_ASGN.current.title.replace(/[^a-z0-9]/gi, '_')}_submissions.csv`, rows);
 }
 
 async function loadFacultyDeviceRequests() {
@@ -880,6 +987,11 @@ async function closeActiveSession() {
   clearSessionLoops();
   closeModal('modal-projector');
   toast('Session closed.');
+  if (SETTINGS.auto_email_enabled) {
+    const waitMs = Math.max(1, Number(SETTINGS.auto_email_delay_minutes) || 15) * 60 * 1000;
+    toast(`Auto-email scheduled in ${SETTINGS.auto_email_delay_minutes || 15} min.`);
+    setTimeout(() => { api('process_auto_emails'); }, waitMs + 2000);
+  }
   if (CURRENT_USER?.role === 'cr') { CR_STATE.liveSession = null; document.getElementById('cr-live-panel').classList.add('hidden'); await loadCRTodayLectures(true); }
   else { FAC_STATE.liveSession = null; document.getElementById('fac-live-panel').classList.add('hidden'); }
 }
@@ -896,14 +1008,8 @@ async function switchAdminTab(tab) {
     export: 'Export <span>Attendance Reports</span>', devices: 'Devices <span>& Audit Logs</span>', performance: 'Performance <span>& Timers</span>', settings: 'System <span>Settings & Geofence</span>'
   };
   document.getElementById('adm-page-title').innerHTML = titles[tab] || tab;
-  if (tab === 'dashboard' && !LOADED_TABS.admDashboard) await loadAdminDashboard(false);
-  else if (tab === 'users' && !LOADED_TABS.admUsers) await loadAdminUsers(false);
-  else if (tab === 'academics' && !LOADED_TABS.admAcademics) await loadAdminAcademics(false);
-  else if (tab === 'sessions' && !LOADED_TABS.admSessions) await loadAdminSessions(false);
-  else if (tab === 'export' && !LOADED_TABS.admExport) await loadAdminExportSetup();
-  else if (tab === 'devices' && !LOADED_TABS.admDevices) await loadAdminDevicesLogs(false);
-  else if (tab === 'performance') { populateAdminPerformanceForm(); }
-  else if (tab === 'settings') { populateAdminSettingsForm(); loadClassGeoList(); }
+  if (tab === 'performance') { populateAdminPerformanceForm(); }
+  else if (tab === 'settings') { populateAdminSettingsForm(); }
 }
 
 async function refreshCurrentAdminTab() {
@@ -919,6 +1025,8 @@ async function refreshCurrentAdminTab() {
 
 async function loadAdminDashboard(force = false) {
   if (LOADED_TABS.admDashboard && !force) return;
+  document.getElementById('adm-class-bar-chart').innerHTML = '<div class="shimmer" style="width:100%;height:140px;"></div>';
+  document.getElementById('adm-donut-arc').setAttribute('stroke-dashoffset', '251.2');
   const res = await api('admin_dashboard_summary');
   if (!res.ok) return toast(res.error, true);
   LOADED_TABS.admDashboard = true;
@@ -933,21 +1041,43 @@ async function loadAdminDashboard(force = false) {
   document.getElementById('adm-leg-od').textContent = k.total_od ?? 0;
   document.getElementById('adm-leg-dev').textContent = k.pending_devices ?? 0;
 
+  // 1. Stagger KPI cards 1-by-1
+  const kpiCards = document.querySelectorAll('#adm-kpi-grid .stat-card');
+  kpiCards.forEach((card, i) => {
+    card.classList.add('stagger-in');
+    card.classList.remove('visible');
+    setTimeout(() => card.classList.add('visible'), 80 * i);
+  });
+
+  // 2. Render bars at 0% then animate upward 1-by-1
+  const barBox = document.getElementById('adm-class-bar-chart');
+  if (ADM_STATE.breakdown.length) {
+    barBox.innerHTML = ADM_STATE.breakdown.map((b, idx) => `
+      <div class="bar-wrap">
+        <div class="bar ${b.present_pct >= 75 ? 'green' : 'amber'}" id="adm-bar-${idx}" style="height:4px" title="${b.class_code}: ${b.present_pct}%"></div>
+        <span class="bar-label">${b.class_code}</span>
+      </div>
+    `).join('');
+    ADM_STATE.breakdown.forEach((b, idx) => {
+      setTimeout(() => {
+        const el = document.getElementById(`adm-bar-${idx}`);
+        if (el) el.style.height = `${Math.max(8, b.present_pct)}%`;
+      }, 280 + idx * 120);
+    });
+  } else {
+    barBox.innerHTML = '<p style="color:var(--text-mute);font-size:0.8rem;">No class data yet.</p>';
+  }
+
+  // 3. Sweep Donut ring after bars
   const avgPct = ADM_STATE.breakdown.length
     ? Math.round(ADM_STATE.breakdown.reduce((a, b) => a + Number(b.present_pct || 0), 0) / ADM_STATE.breakdown.length)
     : 0;
   document.getElementById('adm-donut-pct').textContent = `${avgPct}%`;
-  document.getElementById('adm-donut-arc').setAttribute('stroke-dashoffset', String(251.2 - (251.2 * avgPct) / 100));
+  setTimeout(() => {
+    document.getElementById('adm-donut-arc').setAttribute('stroke-dashoffset', String(251.2 - (251.2 * avgPct) / 100));
+  }, 450);
 
-  document.getElementById('adm-class-bar-chart').innerHTML = ADM_STATE.breakdown.length
-    ? ADM_STATE.breakdown.map(b => `
-      <div class="bar-wrap">
-        <div class="bar ${b.present_pct >= 75 ? 'green' : 'amber'}" style="height:${Math.max(8, b.present_pct)}%" title="${b.class_code}: ${b.present_pct}%"></div>
-        <span class="bar-label">${b.class_code}</span>
-      </div>
-    `).join('')
-    : '<p style="color:var(--text-mute);font-size:0.8rem;">No class data yet.</p>';
-
+  // 4. Reveal Breakdown table
   document.getElementById('adm-breakdown-tbody').innerHTML = ADM_STATE.breakdown.length ? ADM_STATE.breakdown.map(b => `
     <tr>
       <td><strong>${b.class_name}</strong> <span class="mono" style="color:var(--accent);">(${b.class_code})</span></td>
@@ -976,7 +1106,7 @@ function renderAdminUsersTable() {
   const q = (document.getElementById('adm-user-search')?.value || '').trim().toLowerCase();
   const rf = document.getElementById('adm-user-role-filter')?.value || 'ALL';
   const roleOrder = { admin: 1, faculty: 2, cr: 3, student: 4 };
-  const rows = (ADM_STATE.users || []).filter(u => (rf === 'ALL' || u.role === rf) && (!q || (u.full_name || '').toLowerCase().includes(q) || (u.enrollment_no || '').toLowerCase().includes(q) || (u.roll_no || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q) || (u.faculty_code || '').toLowerCase().includes(q) || (u.device_fp || '').toLowerCase().includes(q)));
+  const rows = (ADM_STATE.users || []).filter(u => (rf === 'ALL' || u.role === rf) && (!q || (u.full_name || '').toLowerCase().includes(q) || (u.enrollment_no || '').toLowerCase().includes(q) || (u.roll_no || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q) || (u.faculty_code || '').toLowerCase().includes(q) || (u.contact_no || '').toLowerCase().includes(q) || (u.device_fp || '').toLowerCase().includes(q)));
   rows.sort((a, b) => {
     const ra = roleOrder[a.role] || 9, rb = roleOrder[b.role] || 9;
     if (ra !== rb) return ra - rb;
@@ -990,7 +1120,7 @@ function renderAdminUsersTable() {
   });
   document.getElementById('adm-users-tbody').innerHTML = rows.length ? rows.map(u => {
     const pCls = u.role === 'cr' ? 'amber' : u.role === 'faculty' ? 'blue' : u.role === 'admin' ? 'purple' : 'green';
-    const ids = [u.faculty_code ? `<b>${u.faculty_code}</b>` : '', u.enrollment_no ? `Enroll: <b>${u.enrollment_no}</b>` : '', u.roll_no ? `Roll: <b>${u.roll_no}</b>` : '', u.email || ''].filter(Boolean).join(' · ');
+    const ids = [u.faculty_code ? `ID: <b style="color:var(--accent);">${u.faculty_code}</b>` : '', u.enrollment_no ? `Enroll: <b>${u.enrollment_no}</b>` : '', u.roll_no ? `Roll: <b>${u.roll_no}</b>` : '', u.email || '', u.contact_no ? `📞 ${u.contact_no}` : ''].filter(Boolean).join(' · ');
     const devHtml = (u.role === 'student' || u.role === 'cr')
       ? (u.device_fp
           ? `<span class="pill green">Device Bound</span><div class="mono" style="font-size:0.68rem;color:var(--text-mute);margin-top:3px;">${u.device_fp}</div>`
@@ -1012,24 +1142,36 @@ function renderAdminUsersTable() {
   }).join('') : '<tr><td colspan="6" style="text-align:center;">No users found.</td></tr>';
 }
 
+function toggleNewUserRoleFields() {
+  const isFac = document.getElementById('new-u-role').value === 'faculty';
+  document.getElementById('new-u-fac-code').classList.toggle('hidden', !isFac);
+  document.getElementById('new-u-enroll').classList.toggle('hidden', isFac);
+  document.getElementById('new-u-roll').classList.toggle('hidden', isFac);
+  document.getElementById('new-u-class').classList.toggle('hidden', isFac);
+}
+
 async function createAdminUser() {
   const full_name = document.getElementById('new-u-name').value.trim();
   if (!full_name) return toast('Enter full name.', true);
+  const role = document.getElementById('new-u-role').value;
   const res = await api('admin_create_user', {
-    role: document.getElementById('new-u-role').value, full_name,
+    role, full_name,
+    faculty_code: role === 'faculty' ? (document.getElementById('new-u-fac-code').value.trim() || null) : null,
     enrollment_no: document.getElementById('new-u-enroll').value.trim() || null,
     roll_no: document.getElementById('new-u-roll').value.trim() || null,
     email: document.getElementById('new-u-email').value.trim() || null,
-    class_id: document.getElementById('new-u-class').value || null
+    contact_no: document.getElementById('new-u-contact').value.trim() || null,
+    class_id: role === 'faculty' ? null : (document.getElementById('new-u-class').value || null)
   });
   if (!res.ok) return toast(res.error, true);
-  ['new-u-name', 'new-u-enroll', 'new-u-roll', 'new-u-email'].forEach(id => { document.getElementById(id).value = ''; });
+  ['new-u-name', 'new-u-fac-code', 'new-u-enroll', 'new-u-roll', 'new-u-email', 'new-u-contact'].forEach(id => { document.getElementById(id).value = ''; });
   toast('User added!'); LOADED_TABS.admDashboard = false; await loadAdminUsers(true);
 }
 
 function toggleFacultyPermsBox() {
   const role = document.getElementById('eu-role').value;
   document.getElementById('eu-fac-perms-box').classList.toggle('hidden', role !== 'faculty');
+  document.getElementById('eu-fac-code-wrap').classList.toggle('hidden', role !== 'faculty');
 }
 
 function openEditUserById(id) {
@@ -1038,6 +1180,7 @@ function openEditUserById(id) {
   document.getElementById('eu-id').value = u.id; document.getElementById('eu-role').value = u.role;
   document.getElementById('eu-name').value = u.full_name || ''; document.getElementById('eu-enroll').value = u.enrollment_no || '';
   document.getElementById('eu-roll').value = u.roll_no || ''; document.getElementById('eu-email').value = u.email || '';
+  document.getElementById('eu-contact').value = u.contact_no || ''; document.getElementById('eu-fac-code').value = u.faculty_code || '';
   document.getElementById('eu-class').value = u.class_id || ''; document.getElementById('eu-pass').value = '';
   document.getElementById('eu-active').checked = u.is_active !== false; document.getElementById('eu-reset-dev').checked = false;
 
@@ -1067,6 +1210,7 @@ async function saveEditedUser() {
     user_id: document.getElementById('eu-id').value, role,
     full_name: document.getElementById('eu-name').value, enrollment_no: document.getElementById('eu-enroll').value,
     roll_no: document.getElementById('eu-roll').value, email: document.getElementById('eu-email').value,
+    contact_no: document.getElementById('eu-contact').value, faculty_code: role === 'faculty' ? document.getElementById('eu-fac-code').value : undefined,
     class_id: document.getElementById('eu-class').value || null, new_password: document.getElementById('eu-pass').value,
     is_active: document.getElementById('eu-active').checked, reset_device: document.getElementById('eu-reset-dev').checked,
     faculty_permissions
@@ -1142,10 +1286,10 @@ function downloadCsvFile(filename, rows) {
 }
 function downloadSampleUsersCsv() {
   downloadCsvFile('sample_users_v8.csv', [
-    ['role', 'enrollment_no', 'roll_no', 'full_name', 'email', 'class_code', 'password'],
-    ['student', '240303105001', '1', 'Aarav Mehta', 'aarav@college.edu', 'CLS-001', 'Pass@123'],
-    ['cr', '240303105002', '2', 'Priya Nair', 'priya@college.edu', 'CLS-001', 'Pass@123'],
-    ['faculty', '', '', 'Dr. Sharma', 'sharma@college.edu', '', 'Pass@123']
+    ['role', 'enrollment_no', 'roll_no', 'full_name', 'email', 'class_code', 'password', 'contact_no', 'faculty_code'],
+    ['student', '240303105001', '1', 'Aarav Mehta', 'aarav@college.edu', 'CLS-001', 'Pass@123', '9876543210', ''],
+    ['cr', '240303105002', '2', 'Priya Nair', 'priya@college.edu', 'CLS-001', 'Pass@123', '9876543211', ''],
+    ['faculty', '', '', 'Dr. Sharma', '', '', 'Pass@123', '9876543212', 'FAC-101']
   ]);
 }
 function downloadSampleTtCsv() {
@@ -1158,8 +1302,8 @@ function downloadSampleTtCsv() {
 async function submitBulkUsers() {
   const lines = parseCsvLines(document.getElementById('bulk-users-csv').value);
   const rows = lines.map(line => {
-    const [role, enrollment_no, roll_no, full_name, email, class_code, password] = parseCsvRow(line);
-    return { role, enrollment_no, roll_no, full_name, email, class_code, password };
+    const [role, enrollment_no, roll_no, full_name, email, class_code, password, contact_no, faculty_code] = parseCsvRow(line);
+    return { role, enrollment_no, roll_no, full_name, email, class_code, password, contact_no, faculty_code };
   });
   const res = await api('admin_bulk_import_users', { rows });
   if (!res.ok) return toast(res.error, true);
@@ -1190,6 +1334,8 @@ async function loadAdminAcademics(force = false) {
   ADM_STATE.classes = res.classes || []; ADM_STATE.subjects = res.subjects || [];
   ADM_STATE.slots = res.slots || []; ADM_STATE.faculty = res.faculty || [];
 
+  const cBadge = document.getElementById('adm-cls-count-badge'); if (cBadge) cBadge.textContent = ADM_STATE.classes.length;
+  const sBadge = document.getElementById('adm-sub-count-badge'); if (sBadge) sBadge.textContent = ADM_STATE.subjects.length;
   document.getElementById('adm-classes-list').innerHTML = ADM_STATE.classes.map(c => `
     <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-radius:10px;background:var(--bg-3);border:1px solid var(--border);">
       <div><span class="mono" style="color:var(--accent);margin-right:8px;">${c.code}</span><strong>${c.name}</strong></div>
@@ -1257,6 +1403,21 @@ function addTtMergeRow(selectedId = '') {
   updateTtMergeLimitHint();
 }
 
+function toggleTtCoFacArea() {
+  const on = document.getElementById('tt-cofac-toggle').checked;
+  document.getElementById('tt-cofac-area').classList.toggle('hidden', !on);
+  if (on && !document.getElementById('tt-cofac-rows').children.length) addTtCoFacRow();
+}
+
+function addTtCoFacRow(selectedId = '') {
+  const container = document.getElementById('tt-cofac-rows');
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex;gap:6px;align-items:center;';
+  const opts = ADM_STATE.faculty.map(f => `<option value="${f.id}" ${f.id === selectedId ? 'selected' : ''}>${f.faculty_code ? '[' + f.faculty_code + '] ' : ''}${f.full_name}</option>`).join('');
+  row.innerHTML = `<select class="input-box tt-extra-fac-sel">${opts}</select><button type="button" onclick="this.parentElement.remove();" class="btn btn-danger" style="padding:8px 10px;">✕</button>`;
+  container.appendChild(row);
+}
+
 function openTimetableModal(dayNum = 1, startStr = '09:00', endStr = '10:00', slotObj = null) {
   const curClass = document.getElementById('matrix-class-select')?.value || ADM_STATE.classes[0]?.id || '';
   document.getElementById('tt-edit-slot-id').value = slotObj ? slotObj.id : '';
@@ -1277,6 +1438,12 @@ function openTimetableModal(dayNum = 1, startStr = '09:00', endStr = '10:00', sl
   document.getElementById('tt-merge-area').classList.toggle('hidden', extraIds.length === 0);
   extraIds.forEach(id => addTtMergeRow(id));
   updateTtMergeLimitHint();
+  const cofacRows = document.getElementById('tt-cofac-rows');
+  cofacRows.innerHTML = '';
+  const extraFacIds = slotObj ? (slotObj.faculty_ids || []).filter(id => id !== slotObj.faculty_id) : [];
+  document.getElementById('tt-cofac-toggle').checked = extraFacIds.length > 0;
+  document.getElementById('tt-cofac-area').classList.toggle('hidden', extraFacIds.length === 0);
+  extraFacIds.forEach(id => addTtCoFacRow(id));
   openModal('modal-tt-slot');
 }
 
@@ -1293,7 +1460,11 @@ async function saveTimetableSlot() {
     class_id: primaryClassId, class_ids: classIds,
     day_of_week: Number(document.getElementById('tt-day').value),
     start_time: document.getElementById('tt-start').value, end_time: document.getElementById('tt-end').value,
-    subject_id: document.getElementById('tt-subject').value, faculty_id: document.getElementById('tt-faculty').value
+    subject_id: document.getElementById('tt-subject').value,
+    faculty_id: document.getElementById('tt-faculty').value,
+    faculty_ids: document.getElementById('tt-cofac-toggle').checked
+      ? [...new Set([document.getElementById('tt-faculty').value, ...[...document.querySelectorAll('.tt-extra-fac-sel')].map(s => s.value).filter(Boolean)])]
+      : [document.getElementById('tt-faculty').value]
   });
   if (!res.ok) return toast(res.error, true);
   closeModal('modal-tt-slot');
@@ -1405,7 +1576,12 @@ async function onAdminEditAttTick(studentId, targetStatus, checked) {
 
 async function forceCloseAdminSession(id) {
   await api('close_session', { session_id: id });
-  toast('Session closed.'); LOADED_TABS.admDashboard = false; await loadAdminSessions(true);
+  toast('Session closed.');
+  if (SETTINGS.auto_email_enabled) {
+    const waitMs = Math.max(1, Number(SETTINGS.auto_email_delay_minutes) || 15) * 60 * 1000;
+    toast(`Auto-email scheduled in ${SETTINGS.auto_email_delay_minutes || 15} min.`);
+    setTimeout(() => { api('process_auto_emails'); }, waitMs + 2000);
+  } LOADED_TABS.admDashboard = false; await loadAdminSessions(true);
 }
 
 // Admin Tab 5: Export Attendance Reports
@@ -1522,6 +1698,10 @@ function populateAdminPerformanceForm() {
   document.getElementById('perf-poll-val').textContent = pSec + 's';
   document.getElementById('perf-sess-timeout').value = SETTINGS.session_timeout_minutes || 60;
   document.getElementById('perf-max-merge').value = SETTINGS.max_merge_classes || 5;
+  document.getElementById('perf-auto-email-on').checked = Boolean(SETTINGS.auto_email_enabled);
+  const dMin = SETTINGS.auto_email_delay_minutes || 15;
+  document.getElementById('perf-email-delay').value = dMin;
+  document.getElementById('perf-email-delay-val').textContent = dMin + 'm';
 }
 
 async function saveAdminPerformance() {
@@ -1529,12 +1709,20 @@ async function saveAdminPerformance() {
     qr_interval_seconds: Number(document.getElementById('perf-qr-timer').value) || 15,
     poll_interval_seconds: Number(document.getElementById('perf-poll-timer').value) || 4,
     session_timeout_minutes: Number(document.getElementById('perf-sess-timeout').value) || 60,
-    max_merge_classes: Math.min(10, Math.max(2, Number(document.getElementById('perf-max-merge').value) || 5))
+    max_merge_classes: Math.min(10, Math.max(2, Number(document.getElementById('perf-max-merge').value) || 5)),
+    auto_email_enabled: document.getElementById('perf-auto-email-on').checked,
+    auto_email_delay_minutes: Number(document.getElementById('perf-email-delay').value) || 15
   };
   const r = await api('admin_save_settings', { patch });
   if (!r.ok) return toast(r.error, true);
   SETTINGS = { ...SETTINGS, ...patch };
   toast(`Saved! QR: ${patch.qr_interval_seconds}s · Poll: ${patch.poll_interval_seconds}s`);
+}
+
+async function triggerAutoEmailProcessor() {
+  const r = await api('process_auto_emails');
+  if (!r.ok) return toast(r.error, true);
+  toast(r.sent ? `Sent ${r.sent} automated attendance email(s)!` : (r.message || 'No pending emails due right now.'));
 }
 
 function populateAdminSettingsForm() {

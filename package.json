@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v8",
-  "version": "8.5.0",
-  "description": "SmartQR Attendance v8.5 - Faculty Today & Yesterday Deduplicated Schedule, Strict Dual-GPS Permission Enforcement",
+  "version": "8.7.0",
+  "description": "SmartQR Attendance v8.7 - Assignable Faculty ID (No Email Required) & Optional Contact No for All Users",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"

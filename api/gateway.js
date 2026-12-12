@@ -70,6 +70,7 @@ function formatDbError(err, fallback = 'Database operation failed.') {
   ) {
     if (msg.toLowerCase().includes('enrollment')) return 'A user with this Enrollment No already exists.';
     if (msg.toLowerCase().includes('email')) return 'A user with this Email ID already exists.';
+    if (msg.toLowerCase().includes('faculty_code')) return 'A faculty member with this Faculty ID already exists.';
     if (msg.toLowerCase().includes('code')) return 'A record with this unique code already exists.';
     return 'Duplicate record already exists.';
   }
@@ -249,7 +250,7 @@ module.exports = async (req, res) => {
       const sess = getSession(req);
       const [setRows, userRows] = await Promise.all([
         sbFetch('system_settings?id=eq.1&select=*'),
-        sess ? sbFetch(`users?id=eq.${sess.id}&select=id,role,faculty_code,email,enrollment_no,roll_no,full_name,class_id,device_fp,is_super_admin,admin_permissions,faculty_permissions,classes(id,name,code)`) : Promise.resolve([])
+        sess ? sbFetch(`users?id=eq.${sess.id}&select=id,role,faculty_code,email,contact_no,enrollment_no,roll_no,full_name,class_id,device_fp,is_super_admin,admin_permissions,faculty_permissions,classes(id,name,code)`) : Promise.resolve([])
       ]);
       const s = setRows[0] || {};
       const dbEmail = (s.smtp_email || '').trim();
@@ -290,7 +291,7 @@ module.exports = async (req, res) => {
     if (action === 'whoami') {
       const sess = getSession(req);
       if (!sess) return res.json({ ok: true, user: null });
-      const rows = await sbFetch(`users?id=eq.${sess.id}&select=id,role,faculty_code,email,enrollment_no,roll_no,full_name,class_id,device_fp,is_super_admin,admin_permissions,faculty_permissions,classes(id,name,code)`);
+      const rows = await sbFetch(`users?id=eq.${sess.id}&select=id,role,faculty_code,email,contact_no,enrollment_no,roll_no,full_name,class_id,device_fp,is_super_admin,admin_permissions,faculty_permissions,classes(id,name,code)`);
       return res.json({ ok: true, user: rows[0] || null });
     }
 
@@ -318,7 +319,7 @@ module.exports = async (req, res) => {
       }
 
       setSessionCookie(res, { id: u.id, role: u.role, email: u.email, full_name: u.full_name });
-      const fullRows = await sbFetch(`users?id=eq.${u.id}&select=id,role,faculty_code,email,enrollment_no,roll_no,full_name,class_id,device_fp,is_super_admin,admin_permissions,faculty_permissions,classes(id,name,code)`);
+      const fullRows = await sbFetch(`users?id=eq.${u.id}&select=id,role,faculty_code,email,contact_no,enrollment_no,roll_no,full_name,class_id,device_fp,is_super_admin,admin_permissions,faculty_permissions,classes(id,name,code)`);
       await logAudit('LOGIN', u.id, `${u.role.toUpperCase()} login: ${u.full_name}`);
       return res.json({ ok: true, user: fullRows[0] });
     }
@@ -597,11 +598,15 @@ module.exports = async (req, res) => {
       const yestDow = yestDate.getDay();
       const yestStr = fmtDate(yestDate);
 
-      const [slots, classes, subjects] = await Promise.all([
-        sbFetch(`timetable_slots?faculty_id=eq.${sess.id}&is_current=eq.true&day_of_week=in.(${todayDow},${yestDow})&order=start_time.asc&select=*`),
+      const [slotsRaw, classes, subjects] = await Promise.all([
+        sbFetch(`timetable_slots?is_current=eq.true&day_of_week=in.(${todayDow},${yestDow})&order=start_time.asc&select=*`),
         sbFetch('classes?order=name.asc&select=id,name,code,semester'),
         sbFetch('subjects?order=name.asc&select=id,name,code')
       ]);
+      const slots = (slotsRaw || []).filter(sl => {
+        const fIds = normalizeClassIds(sl.faculty_id, sl.faculty_ids);
+        return fIds.includes(sess.id);
+      });
 
       const clsMap = Object.fromEntries((classes || []).map(c => [c.id, c]));
       const subMap = Object.fromEntries((subjects || []).map(s => [s.id, s]));
@@ -930,10 +935,205 @@ module.exports = async (req, res) => {
       if (!sess) return;
       await sbFetch(`attendance_sessions?id=eq.${body.session_id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ is_active: false })
+        body: JSON.stringify({ is_active: false, closed_at: new Date().toISOString() })
       });
       await logAudit('SESSION_CLOSED', sess.id, `Closed session ${body.session_id}`);
       return res.json({ ok: true });
+    }
+
+        // ================= v8.6: FACULTY ASSIGNMENTS =================
+    if (action === 'faculty_assignments') {
+      const sess = requireRole(req, res, ['faculty', 'admin']);
+      if (!sess) return;
+      const [asgns, classes, subjects, subs] = await Promise.all([
+        sbFetch(`assignments?faculty_id=eq.${sess.id}&order=created_at.desc&select=*`),
+        sbFetch('classes?select=id,name,code'),
+        sbFetch('subjects?select=id,name,code'),
+        sbFetch('assignment_submissions?submitted=eq.true&select=assignment_id,student_id')
+      ]);
+      const clsMap = Object.fromEntries((classes || []).map(c => [c.id, c]));
+      const subMap = Object.fromEntries((subjects || []).map(s => [s.id, s]));
+      const countMap = {};
+      for (const s of subs || []) countMap[s.assignment_id] = (countMap[s.assignment_id] || 0) + 1;
+      const list = (asgns || []).map(a => {
+        const cIds = normalizeClassIds(a.class_id, a.class_ids);
+        return {
+          ...a,
+          class_ids: cIds,
+          class_label: cIds.map(id => clsMap[id]?.code || clsMap[id]?.name || 'Class').join(' + '),
+          subject_name: subMap[a.subject_id]?.name || 'Subject',
+          subject_code: subMap[a.subject_id]?.code || '',
+          submitted_count: countMap[a.id] || 0
+        };
+      });
+      return res.json({ ok: true, assignments: list });
+    }
+
+    if (action === 'faculty_create_assignment') {
+      const sess = requireRole(req, res, ['faculty', 'admin']);
+      if (!sess) return;
+      const title = cleanNullableText(body.title);
+      const mergedIds = normalizeClassIds(body.class_id, body.class_ids);
+      const subjectId = cleanNullableText(body.subject_id);
+      if (!title || !mergedIds.length || !subjectId) {
+        return res.status(400).json({ ok: false, error: 'Enter Title, Class, and Subject.' });
+      }
+      const created = await sbFetch('assignments', {
+        method: 'POST',
+        body: JSON.stringify({
+          title,
+          description: String(body.description || '').slice(0, 500),
+          class_id: mergedIds[0],
+          class_ids: mergedIds,
+          subject_id: subjectId,
+          faculty_id: sess.id,
+          due_date: cleanNullableText(body.due_date)
+        })
+      });
+      return res.json({ ok: true, assignment: created[0] });
+    }
+
+    if (action === 'faculty_assignment_roster') {
+      const sess = requireRole(req, res, ['faculty', 'admin']);
+      if (!sess) return;
+      const asgnId = cleanNullableText(body.assignment_id);
+      if (!asgnId) return res.status(400).json({ ok: false, error: 'Missing assignment_id.' });
+      const [aRows, classes, subjects] = await Promise.all([
+        sbFetch(`assignments?id=eq.${asgnId}&select=*`),
+        sbFetch('classes?select=id,name,code'),
+        sbFetch('subjects?select=id,name,code')
+      ]);
+      const asgn = aRows[0];
+      if (!asgn) return res.status(404).json({ ok: false, error: 'Assignment not found.' });
+      const clsMap = Object.fromEntries((classes || []).map(c => [c.id, c]));
+      const subMap = Object.fromEntries((subjects || []).map(s => [s.id, s]));
+      const cIds = normalizeClassIds(asgn.class_id, asgn.class_ids);
+      const classFilter = cIds.length === 1 ? `class_id=eq.${cIds[0]}` : `class_id=in.(${cIds.join(',')})`;
+      const [students, subs] = await Promise.all([
+        sbFetch(`users?role=in.(student,cr)&${classFilter}&is_active=eq.true&order=roll_no.asc,full_name.asc&select=id,role,enrollment_no,roll_no,full_name,class_id`),
+        sbFetch(`assignment_submissions?assignment_id=eq.${asgnId}&select=student_id,submitted,remarks`)
+      ]);
+      const subRecMap = Object.fromEntries((subs || []).map(x => [x.student_id, x]));
+      const roster = (students || []).map(st => ({
+        ...st,
+        class_name: clsMap[st.class_id]?.name || '',
+        class_code: clsMap[st.class_id]?.code || '',
+        submitted: Boolean(subRecMap[st.id]?.submitted),
+        remarks: subRecMap[st.id]?.remarks || ''
+      }));
+      return res.json({
+        ok: true,
+        assignment: {
+          ...asgn,
+          class_ids: cIds,
+          class_label: cIds.map(id => clsMap[id]?.code || clsMap[id]?.name || 'Class').join(' + '),
+          subject_name: subMap[asgn.subject_id]?.name || 'Subject'
+        },
+        roster
+      });
+    }
+
+    if (action === 'faculty_toggle_assignment_submission') {
+      const sess = requireRole(req, res, ['faculty', 'admin']);
+      if (!sess) return;
+      const { assignment_id, student_id, submitted, remarks } = body;
+      if (!assignment_id || !student_id) return res.status(400).json({ ok: false, error: 'Missing IDs.' });
+      await sbFetch('assignment_submissions?on_conflict=assignment_id,student_id', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates,return=representation',
+        body: JSON.stringify({
+          assignment_id,
+          student_id,
+          submitted: Boolean(submitted),
+          remarks: String(remarks || '').slice(0, 120),
+          updated_at: new Date().toISOString()
+        })
+      });
+      return res.json({ ok: true });
+    }
+
+    if (action === 'faculty_delete_assignment') {
+      const sess = requireRole(req, res, ['faculty', 'admin']);
+      if (!sess) return;
+      await sbFetch(`assignments?id=eq.${body.assignment_id}`, { method: 'DELETE' });
+      return res.json({ ok: true });
+    }
+
+    // ================= v8.6: AUTOMATED EMAIL CRON / PROCESSOR =================
+    if (action === 'process_auto_emails') {
+      const key = req.query.key || body.key;
+      const sess = getSession(req);
+      if (!sess && key !== SESSION_SECRET) {
+        return res.status(401).json({ ok: false, error: 'Unauthorized auto-email trigger.' });
+      }
+      const setRows = await sbFetch('system_settings?id=eq.1&select=auto_email_enabled,auto_email_delay_minutes');
+      const cfg = setRows[0] || {};
+      if (!cfg.auto_email_enabled) return res.json({ ok: true, sent: 0, message: 'Auto-email is disabled.' });
+      const smtp = await getSmtpCreds();
+      if (!smtp) return res.json({ ok: false, error: 'SMTP not configured.' });
+
+      const delayMs = Math.max(1, Number(cfg.auto_email_delay_minutes) || 15) * 60 * 1000;
+      const cutoffIso = new Date(Date.now() - delayMs).toISOString();
+      const pending = await sbFetch(`attendance_sessions?is_active=eq.false&auto_email_sent=eq.false&closed_at=lte.${encodeURIComponent(cutoffIso)}&limit=10&select=*`);
+      if (!pending || !pending.length) return res.json({ ok: true, sent: 0 });
+
+      const [classes, subjects, faculty] = await Promise.all([
+        sbFetch('classes?select=id,name,code'),
+        sbFetch('subjects?select=id,name,code'),
+        sbFetch('users?role=in.(faculty,admin)&select=id,email,full_name')
+      ]);
+      const clsMap = Object.fromEntries((classes || []).map(c => [c.id, c]));
+      const subMap = Object.fromEntries((subjects || []).map(s => [s.id, s]));
+      const facMap = Object.fromEntries((faculty || []).map(f => [f.id, f]));
+      const transporter = nodemailer.createTransport({ service: 'gmail', auth: smtp });
+
+      let sentCount = 0;
+      for (const s of pending) {
+        const fac = facMap[s.faculty_id];
+        if (!fac?.email) {
+          await sbFetch(`attendance_sessions?id=eq.${s.id}`, { method: 'PATCH', body: JSON.stringify({ auto_email_sent: true }) });
+          continue;
+        }
+        const cIds = normalizeClassIds(s.class_id, s.class_ids);
+        const classFilter = cIds.length === 1 ? `class_id=eq.${cIds[0]}` : `class_id=in.(${cIds.join(',')})`;
+        const [students, recs] = await Promise.all([
+          sbFetch(`users?role=in.(student,cr)&${classFilter}&is_active=eq.true&select=id,roll_no,enrollment_no,full_name,class_id`),
+          sbFetch(`attendance_records?session_id=eq.${s.id}&select=student_id,status`)
+        ]);
+        const recMap = Object.fromEntries((recs || []).map(r => [r.student_id, r.status]));
+        const groups = {};
+        for (const st of students || []) {
+          const stStatus = recMap[st.id];
+          if (stStatus !== 'P' && stStatus !== 'OD') continue;
+          const lbl = clsMap[st.class_id] ? `${clsMap[st.class_id].name} (${clsMap[st.class_id].code})` : 'Class';
+          if (!groups[lbl]) groups[lbl] = [];
+          groups[lbl].push(`${st.roll_no || st.enrollment_no || st.full_name}${stStatus === 'OD' ? ' (OD)' : ''}`);
+        }
+        const blocks = Object.entries(groups).map(([lbl, arr]) => {
+          arr.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+          return `${lbl} [${arr.length}]:
+${arr.join(', ')}`;
+        });
+        const classLabel = cIds.map(id => clsMap[id]?.code || 'Class').join(' + ');
+        const subName = subMap[s.subject_id]?.name || 'Subject';
+        await transporter.sendMail({
+          from: `"SmartQR Attendance" <${smtp.user}>`,
+          to: fac.email,
+          subject: `[Auto-Report] ${s.session_code}: ${subName} | ${classLabel} (${s.session_date})`,
+          text: `Session: ${s.session_code}
+Date: ${s.session_date}
+Subject: ${subName}
+Classes: ${classLabel}
+
+Class-Wise Present / OD Roll Numbers:
+${blocks.length ? blocks.join('
+
+') : 'None'}`
+        });
+        await sbFetch(`attendance_sessions?id=eq.${s.id}`, { method: 'PATCH', body: JSON.stringify({ auto_email_sent: true }) });
+        sentCount++;
+      }
+      return res.json({ ok: true, sent: sentCount });
     }
 
     if (action === 'email_attendance_self') {
@@ -1049,7 +1249,7 @@ module.exports = async (req, res) => {
       const admin = await requireAdminPerm(req, res, null);
       if (!admin) return;
       const [users, classes] = await Promise.all([
-        sbFetch('users?order=role.asc,roll_no.asc,full_name.asc&select=id,role,faculty_code,email,enrollment_no,roll_no,full_name,class_id,device_fp,is_active,is_super_admin,admin_permissions,faculty_permissions,classes(id,name,code)'),
+        sbFetch('users?order=role.asc,roll_no.asc,full_name.asc&select=id,role,faculty_code,email,contact_no,enrollment_no,roll_no,full_name,class_id,device_fp,is_active,is_super_admin,admin_permissions,faculty_permissions,classes(id,name,code)'),
         sbFetch('classes?order=name.asc&select=id,name,code,semester')
       ]);
       return res.json({ ok: true, users: users || [], classes: classes || [] });
@@ -1071,6 +1271,7 @@ module.exports = async (req, res) => {
 
       const enrichedSlots = (slots || []).map(sl => {
         const cIds = normalizeClassIds(sl.class_id, sl.class_ids);
+        const fIds = normalizeClassIds(sl.faculty_id, sl.faculty_ids);
         return {
           ...sl,
           class_ids: cIds,
@@ -1078,7 +1279,9 @@ module.exports = async (req, res) => {
           class_codes: cIds.map(id => clsMap[id]?.code || ''),
           subject_name: subMap[sl.subject_id]?.name || 'Subject',
           subject_code: subMap[sl.subject_id]?.code || '',
-          faculty_name: facMap[sl.faculty_id]?.full_name || 'Faculty',
+          faculty_ids: fIds,
+          faculty_names: fIds.map(id => facMap[id]?.full_name || 'Faculty'),
+          faculty_name: fIds.map(id => facMap[id]?.full_name || 'Faculty').join(', '),
           faculty_code: facMap[sl.faculty_id]?.faculty_code || ''
         };
       });
@@ -1163,7 +1366,8 @@ module.exports = async (req, res) => {
           p_class_id: role === 'faculty' ? null : cleanNullableText(body.class_id),
           p_password: cleanNullableText(body.password) || 'Pass@123',
           p_faculty_permissions: body.faculty_permissions || null,
-          p_faculty_code: role === 'faculty' ? cleanNullableText(body.faculty_code) : null
+          p_faculty_code: role === 'faculty' ? cleanNullableText(body.faculty_code) : null,
+          p_contact_no: cleanNullableText(body.contact_no)
         });
         if (r && r.ok === false) {
           return res.status(400).json({ ok: false, error: formatDbError({ message: r.error }) });
@@ -1179,7 +1383,7 @@ module.exports = async (req, res) => {
       const admin = await requireAdminPerm(req, res, 'manage_users');
       if (!admin) return;
 
-      const { user_id, role, full_name, email, enrollment_no, roll_no, class_id, is_active, new_password, reset_device, faculty_permissions, faculty_code } = body;
+      const { user_id, role, full_name, email, contact_no, enrollment_no, roll_no, class_id, is_active, new_password, reset_device, faculty_permissions, faculty_code } = body;
       if (!user_id) return res.status(400).json({ ok: false, error: 'Missing user_id.' });
 
       const cleanName = cleanNullableText(full_name);
@@ -1188,6 +1392,7 @@ module.exports = async (req, res) => {
       const patch = {
         full_name: cleanName,
         email: cleanNullableText(email, { lower: true }),
+        contact_no: cleanNullableText(contact_no),
         enrollment_no: cleanNullableText(enrollment_no),
         roll_no: cleanNullableText(roll_no),
         class_id: cleanNullableText(class_id),
@@ -1251,7 +1456,8 @@ module.exports = async (req, res) => {
             p_class_id: role === 'faculty' ? null : clsId,
             p_password: cleanNullableText(r.password) || 'Pass@123',
             p_faculty_permissions: null,
-            p_faculty_code: role === 'faculty' ? cleanNullableText(r.faculty_code) : null
+            p_faculty_code: role === 'faculty' ? cleanNullableText(r.faculty_code) : null,
+            p_contact_no: cleanNullableText(r.contact_no)
           });
           imported++;
         } catch (e) {
@@ -1312,7 +1518,8 @@ module.exports = async (req, res) => {
 
       const mergedIds = normalizeClassIds(body.class_id, body.class_ids);
       const subjectId = cleanNullableText(body.subject_id);
-      const facultyId = cleanNullableText(body.faculty_id);
+      const facultyIds = normalizeClassIds(body.faculty_id, body.faculty_ids);
+      const facultyId = facultyIds[0] || null;
       const dayOfWeek = Number(body.day_of_week ?? 1);
       const startTime = String(body.start_time || '09:00').trim();
       const endTime = String(body.end_time || '10:00').trim();
@@ -1364,6 +1571,7 @@ module.exports = async (req, res) => {
           class_ids: mergedIds,
           subject_id: subjectId,
           faculty_id: facultyId,
+          faculty_ids: facultyIds,
           day_of_week: dayOfWeek,
           start_time: startTime,
           end_time: endTime,

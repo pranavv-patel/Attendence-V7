@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v8.5</title>
+<title>SmartQR Attendance v8.7</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
 <style>
@@ -266,6 +266,16 @@
   .slider:before { content: ""; position: absolute; height: 16px; width: 16px; left: 3px; bottom: 3px; background: var(--text-mute); border-radius: 50%; transition: 0.25s; }
   .switch input:checked + .slider { background: rgba(34,197,94,0.22); border-color: var(--green); }
   .switch input:checked + .slider:before { transform: translateX(20px); background: var(--green); }
+  details.acc-panel { background: var(--bg-2); border: 1px solid var(--border); border-radius: 14px; padding: 14px 18px; margin-bottom: 14px; }
+  details.acc-panel summary { cursor: pointer; font-weight: 700; font-size: 0.92rem; list-style: none; display: flex; align-items: center; justify-content: space-between; user-select: none; }
+  details.acc-panel summary::-webkit-details-marker { display: none; }
+  details.acc-panel[open] summary { margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border-2); }
+  .stagger-in { opacity: 0; transform: translateY(14px); transition: opacity 0.4s ease, transform 0.4s ease; }
+  .stagger-in.visible { opacity: 1; transform: translateY(0); }
+  .bar { transition: height 0.55s cubic-bezier(0.22, 1, 0.36, 1); }
+  #adm-donut-arc { transition: stroke-dashoffset 0.9s cubic-bezier(0.22, 1, 0.36, 1); }
+  .shimmer { background: linear-gradient(90deg, var(--bg-3) 25%, rgba(56,189,248,0.12) 50%, var(--bg-3) 75%); background-size: 200% 100%; animation: shimmerAnim 1.2s infinite; border-radius: 8px; }
+  @keyframes shimmerAnim { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
   .perm-grid label { display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text); }
 
   @media print {
@@ -497,8 +507,9 @@
         </div>
       </div>
       <div class="nav-label">Teaching</div>
-      <button type="button" class="nav-item active" data-fac-tab="live" onclick="switchFacultyTab('live')">Live QR & Roster</button>
-      <button type="button" class="nav-item" data-fac-tab="classes" onclick="switchFacultyTab('classes')">My Classes & Merged</button>
+      <button type="button" class="nav-item active" data-fac-tab="classes" onclick="switchFacultyTab('classes')">My Classes &amp; Merged</button>
+      <button type="button" class="nav-item" data-fac-tab="live" onclick="switchFacultyTab('live')">Live QR &amp; Roster</button>
+      <button type="button" class="nav-item" data-fac-tab="assignments" onclick="switchFacultyTab('assignments')">Assignments</button>
       <button type="button" class="nav-item" data-fac-tab="matrix" onclick="switchFacultyTab('matrix')">Past Lectures</button>
       <button type="button" class="nav-item" data-fac-tab="devices" onclick="switchFacultyTab('devices')">Device Requests</button>
       <div class="sidebar-footer">
@@ -622,6 +633,31 @@
             </table>
           </div>
         </div>
+                <div class="page" id="fac-tab-assignments">
+          <div class="panel">
+            <div class="panel-head">
+              <div><h3>Create Assignment</h3><small>Assign to a single class or merged classes and track submissions with tick boxes.</small></div>
+            </div>
+            <div class="grid-4" style="margin-bottom:10px;">
+              <input id="asgn-title" placeholder="Assignment Title (e.g. Unit 2 Case Study)" class="input-box">
+              <select id="asgn-class" class="input-box"></select>
+              <select id="asgn-subject" class="input-box"></select>
+              <input id="asgn-due" type="date" class="input-box">
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <input id="asgn-desc" placeholder="Short instructions (optional)" class="input-box" style="flex:1;min-width:200px;">
+              <button type="button" onclick="createFacultyAssignment()" class="btn btn-primary">+ Create Assignment</button>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div><h3>My Assignments</h3><small>Click Open Roster to tick submitted students.</small></div>
+              <button type="button" onclick="loadFacultyAssignments(true)" class="btn btn-ghost">↻ Refresh</button>
+            </div>
+            <div id="fac-asgn-list" class="grid-2"></div>
+          </div>
+        </div>
+
         <div class="page" id="fac-tab-devices">
           <div class="panel">
             <div class="panel-head">
@@ -649,7 +685,7 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v8.5</small>
+          <small>Admin Console v8.7</small>
         </div>
       </div>
 
@@ -693,7 +729,14 @@
       <div class="content">
         <!-- Admin Tab 1: Dashboard -->
         <div class="page active" id="adm-tab-dashboard">
-          <div class="stats-grid">
+          <div class="panel" id="adm-dash-loader-bar" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:14px 18px;">
+            <div>
+              <strong>Dashboard Analytics (Zero-Auto-Load)</strong>
+              <div style="font-size:0.74rem;color:var(--text-mute);">Click Load Dashboard to fetch live KPIs, charts, and class breakdown.</div>
+            </div>
+            <button type="button" onclick="loadAdminDashboard(true)" class="btn btn-primary">Load Dashboard</button>
+          </div>
+          <div class="stats-grid" id="adm-kpi-grid">
             <div class="stat-card"><div class="stat-value" id="adm-kpi-stu">0</div><div class="stat-label">Total Students & CRs</div></div>
             <div class="stat-card green"><div class="stat-value" id="adm-kpi-fac">0</div><div class="stat-label">Total Faculty</div></div>
             <div class="stat-card amber"><div class="stat-value" id="adm-kpi-cls">0</div><div class="stat-label">Active Classes</div></div>
@@ -747,16 +790,18 @@
           </div>
 
           <div class="panel">
-            <div class="panel-head"><h3>Add Single User (Student / CR / Faculty)</h3><small>Faculty auto-generates unique FAC-XXX ID</small></div>
-            <div class="grid-6">
-              <select id="new-u-role" class="input-box"><option value="student">Student</option><option value="cr">CR (Class Rep)</option><option value="faculty">Faculty</option></select>
-              <input id="new-u-name" placeholder="Full Name" class="input-box">
+            <div class="panel-head"><h3>Add Single User (Student / CR / Faculty)</h3><small>Assign a custom Faculty ID (or leave blank to auto-generate FAC-XXX) — Email &amp; Contact No are optional.</small></div>
+            <div class="grid-4" style="margin-bottom:10px;">
+              <select id="new-u-role" onchange="toggleNewUserRoleFields()" class="input-box"><option value="student">Student</option><option value="cr">CR (Class Rep)</option><option value="faculty">Faculty</option></select>
+              <input id="new-u-name" placeholder="Full Name *" class="input-box">
+              <input id="new-u-fac-code" placeholder="Faculty ID (e.g. FAC-101 or auto)" class="input-box mono hidden">
               <input id="new-u-enroll" placeholder="Enrollment No" class="input-box">
               <input id="new-u-roll" placeholder="Roll No" class="input-box">
-              <input id="new-u-email" placeholder="Email ID" class="input-box">
-              <select id="new-u-class" class="input-box"></select>
             </div>
-            <div style="margin-top:10px;display:flex;justify-content:flex-end;">
+            <div class="grid-4" style="align-items:center;">
+              <input id="new-u-email" placeholder="Email ID (Optional)" class="input-box">
+              <input id="new-u-contact" placeholder="Contact No (Optional)" class="input-box mono">
+              <select id="new-u-class" class="input-box"></select>
               <button type="button" onclick="createAdminUser()" class="btn btn-primary">+ Add User</button>
             </div>
           </div>
@@ -771,26 +816,26 @@
 
         <!-- Admin Tab 3: Academics & Timetable Matrix -->
         <div class="page" id="adm-tab-academics">
-          <div class="grid-2">
-            <div class="panel">
-              <div class="panel-head"><h3>Classes (Auto CLS-XXX)</h3></div>
+          <div class="grid-2" style="margin-bottom:4px;">
+            <details class="acc-panel">
+              <summary><span>▸ Manage Classes (Auto CLS-XXX)</span><span id="adm-cls-count-badge" class="pill blue">0</span></summary>
               <div class="toolbar">
                 <input id="new-cls-name" placeholder="Class Name (e.g. MBA Sem 3 Div A)" class="input-box" style="flex:1;">
                 <input id="new-cls-code" placeholder="Auto CLS-XXX" class="input-box mono" style="width:130px;">
                 <button type="button" onclick="createAdminClass()" class="btn btn-primary">+ Add</button>
               </div>
               <div id="adm-classes-list" style="display:flex;flex-direction:column;gap:8px;"></div>
-            </div>
+            </details>
 
-            <div class="panel">
-              <div class="panel-head"><h3>Subjects (Auto SUB-XXX)</h3></div>
+            <details class="acc-panel">
+              <summary><span>▸ Manage Subjects (Auto SUB-XXX)</span><span id="adm-sub-count-badge" class="pill green">0</span></summary>
               <div class="toolbar">
                 <input id="new-sub-name" placeholder="Subject Name" class="input-box" style="flex:1;">
                 <input id="new-sub-code" placeholder="Auto SUB-XXX" class="input-box mono" style="width:130px;">
                 <button type="button" onclick="createAdminSubject()" class="btn btn-primary">+ Add</button>
               </div>
               <div id="adm-subjects-list" style="display:flex;flex-direction:column;gap:8px;"></div>
-            </div>
+            </details>
           </div>
 
           <div class="panel">
@@ -916,7 +961,23 @@
                 • Optimistic instant manual ticks
               </div>
             </div>
-            <button type="button" onclick="saveAdminPerformance()" class="btn btn-primary">Save Performance &amp; Timer Settings</button>
+            <div style="padding:14px;border-radius:12px;background:var(--bg-3);border:1px solid var(--border);margin-bottom:16px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+                <div>
+                  <div style="font-size:0.82rem;font-weight:700;">Automated Lecture Attendance Email</div>
+                  <div style="font-size:0.72rem;color:var(--text-mute);">Automatically email class-wise roll numbers to faculty after a lecture closes.</div>
+                </div>
+                <label class="switch"><input id="perf-auto-email-on" type="checkbox"><span class="slider"></span></label>
+              </div>
+              <div class="field" style="margin:0;">
+                <label>Send Delay After Session Close (5–60 min): <span id="perf-email-delay-val" class="mono" style="color:var(--amber);">15m</span></label>
+                <input id="perf-email-delay" type="range" min="5" max="60" step="5" value="15" oninput="document.getElementById('perf-email-delay-val').textContent=this.value+'m'" style="width:100%;margin-top:6px;accent-color:var(--amber);cursor:pointer;">
+              </div>
+            </div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+              <button type="button" onclick="saveAdminPerformance()" class="btn btn-primary">Save Performance &amp; Timer Settings</button>
+              <button type="button" onclick="triggerAutoEmailProcessor()" class="btn btn-ghost">Run Auto-Email Check Now</button>
+            </div>
           </div>
         </div>
 
@@ -981,7 +1042,7 @@
 <div id="modal-bulk-users" class="modal-overlay hidden">
   <div class="modal-card">
     <div class="modal-head"><h3>Bulk Import Users (Students, CRs &amp; Faculty)</h3><button type="button" class="btn btn-ghost" onclick="closeModal('modal-bulk-users')">✕</button></div>
-    <p style="font-size:0.76rem;color:var(--text-dim);margin-bottom:10px;">CSV columns: <code class="mono">role,enrollment_no,roll_no,full_name,email,class_code,password</code></p>
+    <p style="font-size:0.76rem;color:var(--text-dim);margin-bottom:10px;">CSV columns: <code class="mono">role,enrollment_no,roll_no,full_name,email,class_code,password,contact_no,faculty_code</code> (email, contact_no &amp; faculty_code are optional)</p>
     <div style="display:flex;gap:8px;margin-bottom:10px;">
       <button type="button" onclick="downloadSampleUsersCsv()" class="btn btn-ghost">⬇ Sample CSV</button>
       <input type="file" accept=".csv" onchange="loadCsvIntoTextarea(event, 'bulk-users-csv')" class="input-box" style="padding:6px;">
@@ -1014,7 +1075,11 @@
       <div class="field"><label>Enrollment No</label><input id="eu-enroll" class="input-box"></div>
       <div class="field"><label>Roll No</label><input id="eu-roll" class="input-box"></div>
     </div>
-    <div class="field"><label>Email</label><input id="eu-email" class="input-box"></div>
+    <div class="grid-2">
+      <div class="field"><label>Email (Optional)</label><input id="eu-email" class="input-box"></div>
+      <div class="field"><label>Contact No (Optional)</label><input id="eu-contact" placeholder="e.g. 9876543210" class="input-box mono"></div>
+    </div>
+    <div id="eu-fac-code-wrap" class="field hidden"><label>Faculty ID (Login ID — No Email Needed)</label><input id="eu-fac-code" placeholder="e.g. FAC-001" class="input-box mono"></div>
     <div class="field"><label>Class</label><select id="eu-class" class="input-box"></select></div>
     <div class="field"><label>New Password (Optional)</label><input id="eu-pass" type="password" class="input-box"></div>
 
@@ -1123,6 +1188,16 @@
       </div>
     </div>
 
+    <div style="padding:12px;border-radius:10px;background:var(--bg-3);border:1px solid var(--border);margin-bottom:14px;">
+      <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;font-weight:700;cursor:pointer;">
+        <input id="tt-cofac-toggle" type="checkbox" onchange="toggleTtCoFacArea()"> Assign Multiple Faculty (Co-Teaching / Lab)
+      </label>
+      <div id="tt-cofac-area" class="hidden" style="margin-top:10px;">
+        <div id="tt-cofac-rows" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
+        <button type="button" onclick="addTtCoFacRow()" class="btn btn-ghost" style="width:100%;">+ Add Faculty</button>
+      </div>
+    </div>
+
     <button type="button" id="tt-save-btn" onclick="saveTimetableSlot()" class="btn btn-primary btn-full">Save Lecture Slot</button>
   </div>
 </div>
@@ -1160,6 +1235,30 @@
   </div>
 </div>
 
-<script src="js/app.js?v=8.5"></script>
+<!-- Faculty Assignment Submission Tick-Box Modal -->
+<div id="modal-asgn-roster" class="modal-overlay hidden">
+  <div class="modal-card" style="max-width:740px;">
+    <div class="modal-head">
+      <div>
+        <h3 id="asgn-m-title">Assignment Submissions</h3>
+        <div id="asgn-m-sub" style="font-size:0.74rem;color:var(--text-mute);"></div>
+      </div>
+      <button type="button" class="btn btn-ghost" onclick="closeModal('modal-asgn-roster')">✕</button>
+    </div>
+    <div class="toolbar" style="margin-bottom:10px;">
+      <input id="asgn-m-search" oninput="renderAssignmentRoster()" placeholder="Search roll, enrollment, or name..." class="input-box" style="flex:1;">
+      <button type="button" onclick="copyPendingAssignmentRolls()" class="btn btn-amber">Copy Pending Rolls</button>
+      <button type="button" onclick="downloadAssignmentCsv()" class="btn btn-green">⬇ CSV</button>
+    </div>
+    <div class="table-wrap" style="max-height:55vh;overflow-y:auto;">
+      <table>
+        <thead><tr><th>Roll / Enroll</th><th>Student Name</th><th>Class</th><th>Submitted</th><th>Status</th></tr></thead>
+        <tbody id="asgn-m-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script src="js/app.js?v=8.7"></script>
 </body>
 </html>
