@@ -493,7 +493,7 @@ module.exports = async (req, res) => {
           session = updated[0] || session;
         }
       } else {
-        const sCode = await nextSessionCode(targetDate);
+        const sCode = await nextSessionCode(ist.dateStr);
         const nonce = crypto.randomBytes(6).toString('hex');
         const created = await sbFetch('attendance_sessions', {
           method: 'POST',
@@ -507,7 +507,7 @@ module.exports = async (req, res) => {
             slot_start_time: slot.start_time,
             slot_end_time: slot.end_time,
             timetable_version: slot.version_no || 1,
-            session_date: targetDate,
+            session_date: ist.dateStr,
             current_nonce: nonce,
             is_active: true,
             session_type: 'CR_OPEN'
@@ -1126,9 +1126,7 @@ Subject: ${subName}
 Classes: ${classLabel}
 
 Class-Wise Present / OD Roll Numbers:
-${blocks.length ? blocks.join('
-
-') : 'None'}`
+${blocks.length ? blocks.join('\n\n') : 'None'}`
         });
         await sbFetch(`attendance_sessions?id=eq.${s.id}`, { method: 'PATCH', body: JSON.stringify({ auto_email_sent: true }) });
         sentCount++;
@@ -1743,7 +1741,7 @@ ${blocks.length ? blocks.join('
         return res.status(400).json({ ok: false, error: 'Select Class, Subject, and Substitute Faculty.' });
       }
       const ist = getISTClock();
-      const sCode = await nextSessionCode(targetDate);
+      const sCode = await nextSessionCode(ist.dateStr);
       const nonce = crypto.randomBytes(6).toString('hex');
       const created = await sbFetch('attendance_sessions', {
         method: 'POST',
