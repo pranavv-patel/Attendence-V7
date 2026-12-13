@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v9",
-  "version": "9.1.0",
-  "description": "SmartQR Attendance v9.1 - Collapsible 4-Group Admin Sidebar, Zero Duplicate Settings (Segregated Branding, Geo, Mailers, Timers) & Per-Faculty Custom Mail Timer",
+  "version": "9.2.0",
+  "description": "SmartQR Attendance v9.2 - Aesthetic Admin Sidebar, Multi-Class Semesters & Strict Merge Isolation, Admin-Only Faculty Mail Timers, and Header Extra/Proxy Lecture Modal",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"

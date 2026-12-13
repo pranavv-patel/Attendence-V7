@@ -318,25 +318,6 @@ function normalizeClassIds(primaryClassId, rawClassIds) {
   return [...new Set(combined)];
 }
 
-function buildSemesterState(semesters) {
-  const activeSemIds = new Set();
-  const classesWithAnySem = new Set();
-  for (const s of semesters || []) {
-    if (s.class_id) classesWithAnySem.add(s.class_id);
-    if (s.is_active) activeSemIds.add(s.id);
-  }
-  return { activeSemIds, classesWithAnySem };
-}
-
-function isSlotInActiveSemester(slot, semState) {
-  const slotSems = [...new Set([...(slot.semester_ids || []), slot.semester_id].filter(Boolean))];
-  if (slotSems.length > 0) {
-    return slotSems.some(id => semState.activeSemIds.has(id));
-  }
-  // Legacy untagged slot: only show if its primary class has NO semesters created yet
-  return !semState.classesWithAnySem.has(slot.class_id);
-}
-
 module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
@@ -608,37 +589,6 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       return res.json({ ok: true });
     }
 
-    if (action === 'admin_faculty_mail_timers') {
-      const admin = await requireAdminPerm(req, res, 'manage_settings');
-      if (!admin) return;
-      const faculty = await sbFetch('users?role=eq.faculty&is_active=eq.true&order=full_name.asc&select=id,faculty_code,full_name,email,faculty_permissions');
-      return res.json({ ok: true, faculty: faculty || [] });
-    }
-
-    if (action === 'admin_update_faculty_mail_timer') {
-      const admin = await requireAdminPerm(req, res, 'manage_settings');
-      if (!admin) return;
-      const facultyId = cleanNullableText(body.faculty_id);
-      if (!facultyId) return res.status(400).json({ ok: false, error: 'Missing faculty_id.' });
-      const rows = await sbFetch(`users?id=eq.${facultyId}&role=eq.faculty&select=id,faculty_permissions`);
-      if (!rows?.[0]) return res.status(404).json({ ok: false, error: 'Faculty not found.' });
-      const curFp = rows[0].faculty_permissions || {};
-      const nextFp = {
-        ...curFp,
-        mail_timer_enabled: Boolean(body.mail_timer_enabled),
-        can_toggle_mail_timer: Boolean(body.can_toggle_mail_timer),
-        custom_mail_delay: (body.custom_mail_delay !== '' && body.custom_mail_delay !== null && body.custom_mail_delay !== undefined)
-          ? Math.max(0, Math.min(120, Number(body.custom_mail_delay)))
-          : null
-      };
-      await sbFetch(`users?id=eq.${facultyId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ faculty_permissions: nextFp })
-      });
-      await logAudit('FACULTY_MAIL_TIMER_UPDATED', admin.id, `Updated mail timer for faculty ${facultyId}: ON=${nextFp.mail_timer_enabled}, Delay=${nextFp.custom_mail_delay ?? 'Global'}`);
-      return res.json({ ok: true, faculty_permissions: nextFp });
-    }
-
     if (action === 'admin_test_otp_smtp') {
       const admin = await requireAdminPerm(req, res, 'manage_settings');
       if (!admin) return;
@@ -714,20 +664,17 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       }
 
       const ist = getISTClock();
-      const [slots, classes, subjects, todaySessions, semesters] = await Promise.all([
+      const [slots, classes, subjects, todaySessions] = await Promise.all([
         sbFetch(`timetable_slots?day_of_week=eq.${ist.dayOfWeek}&is_current=eq.true&order=start_time.asc&select=*,subjects(id,name,code)`),
         sbFetch('classes?select=id,name,code'),
         sbFetch('subjects?select=id,name,code'),
-        sbFetch(`attendance_sessions?session_date=eq.${ist.dateStr}&order=created_at.desc&select=*,subjects(id,name,code)`),
-        sbFetch('class_semesters?select=id,class_id,is_active').catch(() => [])
+        sbFetch(`attendance_sessions?session_date=eq.${ist.dateStr}&order=created_at.desc&select=*,subjects(id,name,code)`)
       ]);
-      const semState = buildSemesterState(semesters);
 
       const clsMap = Object.fromEntries((classes || []).map(c => [c.id, c]));
       const subMap = Object.fromEntries((subjects || []).map(s => [s.id, s]));
 
       const classSlots = (slots || []).filter(sl => {
-        if (!isSlotInActiveSemester(sl, semState)) return false;
         const cIds = normalizeClassIds(sl.class_id, sl.class_ids);
         return cIds.includes(cr.class_id);
       });
@@ -916,15 +863,12 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       const yestDow = yestDate.getDay();
       const yestStr = fmtDate(yestDate);
 
-      const [slotsRaw, classes, subjects, semesters] = await Promise.all([
+      const [slotsRaw, classes, subjects] = await Promise.all([
         sbFetch(`timetable_slots?is_current=eq.true&day_of_week=in.(${todayDow},${yestDow})&order=start_time.asc&select=*`),
         sbFetch('classes?order=name.asc&select=id,name,code,semester'),
-        sbFetch('subjects?order=name.asc&select=id,name,code'),
-        sbFetch('class_semesters?select=id,class_id,is_active').catch(() => [])
+        sbFetch('subjects?order=name.asc&select=id,name,code')
       ]);
-      const semState = buildSemesterState(semesters);
       const slots = (slotsRaw || []).filter(sl => {
-        if (!isSlotInActiveSemester(sl, semState)) return false;
         const fIds = normalizeClassIds(sl.faculty_id, sl.faculty_ids);
         return fIds.includes(sess.id);
       });
@@ -1027,7 +971,7 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
         return res.status(400).json({ ok: false, error: 'Select at least one class and a subject.' });
       }
 
-      const stype = body.session_type === 'EXTRA' ? 'EXTRA' : 'REGULAR';
+      const stype = body.session_type === 'EXTRA' ? 'EXTRA' : (body.session_type === 'PROXY' ? 'PROXY' : 'REGULAR');
       if (sess.role === 'faculty') {
         const uRows = await sbFetch(`users?id=eq.${sess.id}&select=faculty_permissions`);
         const fp = uRows[0]?.faculty_permissions || {};
@@ -1266,19 +1210,16 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
     if (action === 'faculty_assignments') {
       const sess = requireRole(req, res, ['faculty', 'admin']);
       if (!sess) return;
-      const [asgns, classes, subjects, subs, allSlots, semesters] = await Promise.all([
+      const [asgns, classes, subjects, subs, allSlots] = await Promise.all([
         sbFetch(`assignments?faculty_id=eq.${sess.id}&order=created_at.desc&select=*`),
         sbFetch('classes?order=name.asc&select=id,name,code'),
         sbFetch('subjects?order=name.asc&select=id,name,code'),
         sbFetch('assignment_submissions?submitted=eq.true&select=assignment_id,student_id'),
-        sbFetch('timetable_slots?is_current=eq.true&select=class_id,class_ids,subject_id,faculty_id,faculty_ids,semester_id,semester_ids'),
-        sbFetch('class_semesters?select=id,class_id,is_active').catch(() => [])
+        sbFetch('timetable_slots?is_current=eq.true&select=class_id,class_ids,subject_id,faculty_id,faculty_ids')
       ]);
-      const semState = buildSemesterState(semesters);
-      const activeSlots = (allSlots || []).filter(sl => isSlotInActiveSemester(sl, semState));
       const mySlots = sess.role === 'admin'
-        ? activeSlots
-        : activeSlots.filter(sl => normalizeClassIds(sl.faculty_id, sl.faculty_ids).includes(sess.id));
+        ? (allSlots || [])
+        : (allSlots || []).filter(sl => normalizeClassIds(sl.faculty_id, sl.faculty_ids).includes(sess.id));
       const allowedPairs = [];
       const pairSet = new Set();
       for (const sl of mySlots) {
@@ -1894,7 +1835,7 @@ ${arr.join(', ')}`;
       }
     }
 
-    // Create Semester for 1 or Multiple Classes (Approach B: Multi-Class Rollover + Auto-Archive Old Sem)
+    // Create Semester for 1 or Multiple Classes (Auto-ends previous active semesters)
     if (action === 'admin_create_semester') {
       const admin = await requireAdminPerm(req, res, 'manage_timetable');
       if (!admin) return;
@@ -1917,7 +1858,6 @@ ${arr.join(', ')}`;
             body: JSON.stringify({ is_active: false, end_date: prevEnd })
           });
         }
-        // Auto-archive any legacy untagged slots for this class so they NEVER leak into the new semester
         const legacySlots = await sbFetch(`timetable_slots?class_id=eq.${classId}&semester_id=is.null&select=id`);
         if (legacySlots && legacySlots.length) {
           const prevSemRows = await sbFetch('class_semesters', {
@@ -2009,43 +1949,20 @@ ${arr.join(', ')}`;
       }
 
       const semesterId = cleanNullableText(body.semester_id);
-      const semesterIds = [];
-      if (semesterId) {
-        semesterIds.push(semesterId);
-        if (mergedIds.length > 1) {
-          const extraClassIds = mergedIds.slice(1);
-          const [primarySemRows, extraActiveSems, extraClasses] = await Promise.all([
-            sbFetch(`class_semesters?id=eq.${semesterId}&select=id,sem_name`).catch(() => []),
-            sbFetch(`class_semesters?class_id=in.(${extraClassIds.join(',')})&is_active=eq.true&select=id,class_id,sem_name`).catch(() => []),
-            sbFetch(`classes?id=in.(${extraClassIds.join(',')})&select=id,name,code`).catch(() => [])
-          ]);
-          const primarySemName = primarySemRows?.[0]?.sem_name || 'this semester';
-          const clsNameMap = Object.fromEntries((extraClasses || []).map(c => [c.id, `${c.name} (${c.code})`]));
-          const activeByCls = Object.fromEntries((extraActiveSems || []).map(s => [s.class_id, s]));
-          const missingClasses = [];
-          for (const cid of extraClassIds) {
-            const matchSem = activeByCls[cid];
-            if (!matchSem) {
-              missingClasses.push(clsNameMap[cid] || cid);
-            } else {
-              semesterIds.push(matchSem.id);
-            }
-          }
-          if (missingClasses.length) {
-            return res.status(400).json({
-              ok: false,
-              error: `Start "${primarySemName}" for ${missingClasses.join(', ')} first using + New Sem (you can select multiple classes at once) before merging.`
-            });
-          }
+      let semesterIds = semesterId ? [semesterId] : [];
+      if (mergedIds.length > 1) {
+        const otherIds = mergedIds.slice(1);
+        const activeOtherSems = await sbFetch(`class_semesters?class_id=in.(${otherIds.join(',')})&is_active=eq.true&select=id,class_id`).catch(() => []);
+        for (const s of activeOtherSems || []) {
+          if (s.id && !semesterIds.includes(s.id)) semesterIds.push(s.id);
         }
       }
-
       const created = await sbFetch('timetable_slots', {
         method: 'POST',
         body: JSON.stringify({
           class_id: mergedIds[0],
           semester_id: semesterId,
-          semester_ids: [...new Set(semesterIds)],
+          semester_ids: semesterIds,
           class_ids: mergedIds,
           subject_id: subjectId,
           faculty_id: facultyId,
@@ -2207,6 +2124,25 @@ ${arr.join(', ')}`;
           custom_lng: custom_geo_enabled ? Number(custom_lng) : null,
           custom_radius_meters: Number(custom_radius_meters || 150)
         })
+      });
+      return res.json({ ok: true });
+    }
+
+    if (action === 'admin_update_faculty_mail_timer') {
+      const admin = await requireAdminPerm(req, res, 'manage_settings');
+      if (!admin) return;
+      const facId = cleanNullableText(body.faculty_id);
+      if (!facId) return res.status(400).json({ ok: false, error: 'Missing faculty_id.' });
+      const rows = await sbFetch(`users?id=eq.${facId}&role=eq.faculty&select=id,faculty_permissions`);
+      if (!rows?.[0]) return res.status(404).json({ ok: false, error: 'Faculty not found.' });
+      const fp = { ...(rows[0].faculty_permissions || {}) };
+      fp.mail_timer_enabled = Boolean(body.mail_timer_enabled);
+      fp.custom_mail_delay = (body.custom_mail_delay !== '' && body.custom_mail_delay !== null && body.custom_mail_delay !== undefined)
+        ? Math.max(0, Number(body.custom_mail_delay))
+        : null;
+      await sbFetch(`users?id=eq.${facId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ faculty_permissions: fp })
       });
       return res.json({ ok: true });
     }

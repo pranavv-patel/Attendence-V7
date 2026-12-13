@@ -860,3 +860,12 @@ BEGIN
   RETURN jsonb_build_object('ok', TRUE);
 END;
 $$;
+
+-- ================= v9.2 UPGRADES =================
+-- Multi-class semester isolation for merged timetable slots
+ALTER TABLE timetable_slots
+  ADD COLUMN IF NOT EXISTS semester_ids UUID[] DEFAULT ARRAY[]::UUID[];
+
+UPDATE timetable_slots
+SET semester_ids = ARRAY[semester_id]
+WHERE semester_id IS NOT NULL AND (semester_ids IS NULL OR cardinality(semester_ids) = 0);

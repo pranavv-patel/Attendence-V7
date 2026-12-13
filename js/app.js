@@ -787,6 +787,20 @@ async function startSessionFromSlotById(slotId) {
   await openSessionMonitor(res.session.id, 'fac');
 }
 
+
+async function openFacultyExtraModal() {
+  if (!LOADED_TABS.facLiveSetup) await loadFacultyLiveSetup();
+  document.getElementById('fac-merge-classes').selectedIndex = -1;
+  openModal('modal-fac-extra');
+}
+
+async function submitFacultyExtraModal() {
+  const stype = document.getElementById('fac-extra-type').value || 'EXTRA';
+  closeModal('modal-fac-extra');
+  switchFacultyTab('live');
+  await startFacultyLecture(stype);
+}
+
 async function startFacultyLecture(sessionType) {
   if (STARTING_SESSION) return;
   STARTING_SESSION = true;
@@ -1014,6 +1028,7 @@ async function refreshSessionMonitorData(sessionId, mode) {
   } else {
     FAC_STATE.liveSession = s; FAC_STATE.roster = roster; FAC_STATE.qrCount = qrCount;
     document.getElementById('fac-live-panel').classList.remove('hidden');
+    document.getElementById('fac-live-empty')?.classList.add('hidden');
     document.getElementById('fac-live-code').textContent = s.session_code;
     document.getElementById('fac-live-title').textContent = `${s.subject_name} (${s.subject_code}) · ${s.class_label}`;
     document.getElementById('fac-geo-toggle').checked = s.geofence_override === true;
@@ -1127,31 +1142,42 @@ async function onFacultyManualTick(studentId, targetStatus, checked) {
   }
 }
 
-function promptEndFacultySession() {
-  if (!FAC_STATE.liveSession) return;
+function getEffectiveFacultyMailDelay() {
   const fp = CURRENT_USER?.faculty_permissions || {};
-  const mtOn = document.getElementById('fac-mail-timer-toggle')?.checked;
+  const timerAllowed = SETTINGS.auto_email_enabled && fp.mail_timer_enabled !== false;
+  if (!timerAllowed) return 0;
   const customMin = (fp.custom_mail_delay !== undefined && fp.custom_mail_delay !== null && fp.custom_mail_delay !== '')
     ? Number(fp.custom_mail_delay)
     : (Number(SETTINGS.auto_email_delay_minutes) || 15);
-  if (SETTINGS.auto_email_enabled && mtOn && customMin > 0) {
-    const sid = FAC_STATE.liveSession.id;
-    const waitMs = customMin * 60 * 1000;
-    closeActiveSession().then(() => {
-      toast(`Session closed. Mail scheduled in ${customMin} min (this session only).`);
-      setTimeout(() => { api('process_auto_emails', { session_id: sid, delay_minutes: customMin }); }, waitMs + 2000);
-    });
-    return;
+  return Math.max(0, customMin);
+}
+
+function promptEndFacultySession() {
+  if (!FAC_STATE.liveSession) return;
+  const delayMin = getEffectiveFacultyMailDelay();
+  const laterBtn = document.getElementById('btn-end-sess-later');
+  if (laterBtn) {
+    laterBtn.textContent = delayMin > 0
+      ? `No, Schedule in ${delayMin} min & End Session`
+      : 'No, Just End Session (No Mail)';
   }
   openModal('modal-end-sess-mail');
 }
 
-async function confirmEndSession(sendMail) {
+async function confirmEndSession(sendNow) {
   closeModal('modal-end-sess-mail');
-  if (sendMail) {
+  const sid = FAC_STATE.liveSession?.id;
+  if (sendNow) {
     await emailFacultySessionReport();
+    await closeActiveSession();
+    return;
   }
+  const delayMin = getEffectiveFacultyMailDelay();
   await closeActiveSession();
+  if (sid && delayMin > 0) {
+    toast(`Mail scheduled in ${delayMin} min for this lecture.`);
+    setTimeout(() => { api('process_auto_emails', { session_id: sid, delay_minutes: delayMin }); }, delayMin * 60 * 1000 + 2000);
+  }
 }
 
 async function closeActiveSession() {
@@ -1162,7 +1188,7 @@ async function closeActiveSession() {
   closeModal('modal-projector');
   toast('Session closed.');
   if (CURRENT_USER?.role === 'cr') { CR_STATE.liveSession = null; document.getElementById('cr-live-panel').classList.add('hidden'); await loadCRTodayLectures(true); }
-  else { FAC_STATE.liveSession = null; document.getElementById('fac-live-panel').classList.add('hidden'); }
+  else { FAC_STATE.liveSession = null; document.getElementById('fac-live-panel').classList.add('hidden'); document.getElementById('fac-live-empty')?.classList.remove('hidden'); }
 }
 
 // ================= ADMIN PORTAL (LAZY TABS) =================
@@ -1185,7 +1211,7 @@ async function switchAdminTab(tab) {
   else if (tab === 'devices' && !LOADED_TABS.admDevices) await loadAdminDevicesLogs(false);
   else if (tab === 'branding') { populateAdminBrandingForm(); }
   else if (tab === 'geofence') { populateAdminGeofenceForm(); loadClassGeoList(); }
-  else if (tab === 'mailers') { populateAdminMailersForm(); }
+  else if (tab === 'mailers') { populateAdminMailersForm(); loadFacultyMailTimerList(); }
   else if (tab === 'performance') { populateAdminPerformanceForm(); }
 }
 
@@ -1702,21 +1728,23 @@ function onMatrixClassChange() {
 
 function openNewSemesterModal() {
   const clsId = document.getElementById('matrix-class-select')?.value || ADM_STATE.classes[0]?.id || '';
-  document.getElementById('ns-class').innerHTML = ADM_STATE.classes.map(c => `<option value="${c.id}" ${c.id === clsId ? 'selected' : ''}>${c.name} (${c.code})</option>`).join('');
+  document.getElementById('ns-classes-box').innerHTML = ADM_STATE.classes.map(c =>
+    `<label><input type="checkbox" class="ns-cls-chk" value="${c.id}" ${c.id === clsId ? 'checked' : ''}> ${c.code} · ${c.name}</label>`
+  ).join('');
   document.getElementById('ns-name').value = '';
   document.getElementById('ns-start').value = new Date().toISOString().slice(0, 10);
   openModal('modal-new-sem');
 }
 
 async function saveNewSemester() {
-  const class_id = document.getElementById('ns-class').value;
+  const class_ids = [...document.querySelectorAll('.ns-cls-chk:checked')].map(el => el.value);
   const sem_name = document.getElementById('ns-name').value.trim();
   const start_date = document.getElementById('ns-start').value;
-  if (!class_id || !sem_name) return toast('Select class and enter Semester name.', true);
-  const res = await api('admin_create_semester', { class_id, sem_name, start_date });
+  if (!class_ids.length || !sem_name) return toast('Select at least one class and enter Semester name.', true);
+  const res = await api('admin_create_semester', { class_ids, sem_name, start_date });
   if (!res.ok) return toast(res.error, true);
   closeModal('modal-new-sem');
-  toast(`Started ${sem_name}! Previous active semester ended automatically.`);
+  toast(`Started ${sem_name} for ${class_ids.length} class(es)! Previous semesters archived.`);
   await loadAdminAcademics(true);
 }
 
@@ -1727,12 +1755,15 @@ function renderTimetableMatrix() {
   const semObj = (ADM_STATE.semesters || []).find(s => s.id === semId);
   const isArchived = semObj && semObj.is_active === false;
 
-  // Strict semester isolation: when a semester is selected, ONLY show slots belonging to THAT semester
-  const cur = (ADM_STATE.slots || []).filter(sl =>
-    sl.is_current !== false &&
-    (!classId || (sl.class_ids || [sl.class_id]).includes(classId)) &&
-    (!semId || sl.semester_id === semId)
-  );
+  // Strict semester isolation (supports merged classes via semester_ids[])
+  const cur = (ADM_STATE.slots || []).filter(sl => {
+    if (sl.is_current === false) return false;
+    if (classId && !(sl.class_ids || [sl.class_id]).includes(classId)) return false;
+    const slotSems = (sl.semester_ids && sl.semester_ids.length) ? sl.semester_ids : (sl.semester_id ? [sl.semester_id] : []);
+    if (semId) return slotSems.includes(semId);
+    // If this class has no semesters yet (Default view), only show untagged slots (never leak another class's Sem 4 slot!)
+    return slotSems.length === 0;
+  });
   // Dynamic real-time period rows: NO hardcoded empty hourly rows!
   const wins = [...new Set(cur.map(s => `${s.start_time}-${s.end_time}`))].sort();
   document.getElementById('tt-matrix-head').innerHTML = `<tr><th>Time ${isArchived ? '<span class="pill amber">ARCHIVED</span>' : ''}</th>${days.map(x => `<th>${x.l}</th>`).join('')}</tr>`;
@@ -2054,6 +2085,41 @@ async function triggerAutoEmailProcessor() {
   const r = await api('process_auto_emails');
   if (!r.ok) return toast(r.error, true);
   toast(r.sent ? `Sent ${r.sent} automated attendance email(s)!` : (r.message || 'No pending emails due right now.'));
+}
+
+
+async function loadFacultyMailTimerList() {
+  const box = document.getElementById('adm-fac-mail-list');
+  if (!box) return;
+  box.innerHTML = loadingHtml('Loading faculty mail timers...');
+  const res = await api('admin_tab_users');
+  if (!res.ok) return;
+  const facs = (res.users || []).filter(u => u.role === 'faculty');
+  box.innerHTML = facs.length ? facs.map(f => {
+    const fp = f.faculty_permissions || {};
+    const on = fp.mail_timer_enabled !== false;
+    const delay = (fp.custom_mail_delay !== undefined && fp.custom_mail_delay !== null) ? fp.custom_mail_delay : '';
+    return `
+      <div style="padding:10px 12px;border-radius:10px;background:var(--bg-3);border:1px solid var(--border);display:grid;grid-template-columns:1.4fr auto 120px auto;gap:10px;align-items:center;">
+        <div><strong>${f.full_name}</strong> <span class="mono" style="font-size:0.72rem;color:var(--accent);">${f.faculty_code || ''}</span><div style="font-size:0.7rem;color:var(--text-mute);">${f.email || 'No email set'}</div></div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:0.74rem;font-weight:700;">Timer <span class="switch"><input type="checkbox" id="fmt-on-${f.id}" ${on ? 'checked' : ''}><span class="slider"></span></span></label>
+        <input id="fmt-min-${f.id}" type="number" min="0" max="120" value="${delay}" placeholder="Default (${SETTINGS.auto_email_delay_minutes || 15}m)" class="input-box mono" style="padding:6px 8px;font-size:0.76rem;">
+        <button type="button" onclick="saveFacultyMailTimer('${f.id}')" class="btn btn-primary" style="padding:6px 12px;">Save</button>
+      </div>
+    `;
+  }).join('') : '<p style="color:var(--text-mute);font-size:0.8rem;">No faculty accounts found.</p>';
+}
+
+async function saveFacultyMailTimer(facId) {
+  const mail_timer_enabled = document.getElementById(`fmt-on-${facId}`).checked;
+  const val = document.getElementById(`fmt-min-${facId}`).value;
+  const r = await api('admin_update_faculty_mail_timer', {
+    faculty_id: facId,
+    mail_timer_enabled,
+    custom_mail_delay: val !== '' ? Number(val) : null
+  });
+  if (!r.ok) return toast(r.error, true);
+  toast('Faculty mail timer saved!');
 }
 
 async function testAdminOtpSmtp() {
