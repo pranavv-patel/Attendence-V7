@@ -11,9 +11,10 @@ let LAST_EXPORT_ROWS = [];
 let ADM_EDIT_ATT = { sessionId: null, session: null, roster: [] };
 let FAC_ASGN = { list: [], current: null, roster: [], allowedPairs: [], classes: [], subjects: [] };
 let STU_ATT_OK_TIMER = null;
+let STU_ASGN = { list: [], todayDate: '', showAll: false };
 
 const LOADED_TABS = {
-  crToday: false, facLiveSetup: false, facClasses: false, facMatrix: false,
+  stuAsgn: false, crToday: false, facLiveSetup: false, facClasses: false, facMatrix: false,
   admDashboard: false, admUsers: false, admAcademics: false, admSessions: false, admDevices: false, admExport: false
 };
 
@@ -275,9 +276,120 @@ async function logoutUser() {
 // ================= STUDENT (3 OPTIONS) =================
 function switchStudentTab(tab) {
   if (tab !== 'scan') stopStudentCamera();
-  ['scan', 'password', 'device'].forEach(t => document.getElementById(`stu-tab-${t}`).classList.toggle('hidden', t !== tab));
+  ['scan', 'password', 'assignments', 'device'].forEach(t => document.getElementById(`stu-tab-${t}`).classList.toggle('hidden', t !== tab));
   document.querySelectorAll('[data-stu-tab]').forEach(b => b.classList.toggle('active', b.dataset.stuTab === tab));
   if (tab === 'device') document.getElementById('stu-tab-fp').textContent = getDeviceFp();
+  if (tab === 'assignments' && !LOADED_TABS.stuAsgn) loadStudentAssignments(false);
+}
+
+function escapeHtmlSafe(str) {
+  return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function sanitizeUrl(url) {
+  const u = String(url || '').trim();
+  if (!u) return '';
+  if (/^https?:\/\//i.test(u)) return u;
+  return 'https://' + u;
+}
+
+function toggleStudentAsgnFilter() {
+  STU_ASGN.showAll = !STU_ASGN.showAll;
+  const btn = document.getElementById('stu-asgn-filter-btn');
+  if (btn) btn.textContent = STU_ASGN.showAll ? 'Active Only' : 'Show All';
+  renderStudentAssignments();
+}
+
+function markFormOpenedLocal(asgnId) {
+  try {
+    const opened = JSON.parse(localStorage.getItem('sqr_asgn_opened') || '{}');
+    opened[asgnId] = Date.now();
+    localStorage.setItem('sqr_asgn_opened', JSON.stringify(opened));
+  } catch {}
+  setTimeout(() => renderStudentAssignments(), 300);
+}
+
+function toggleAsgnPassage(asgnId, btn) {
+  const el = document.getElementById(`stu-asgn-p-${asgnId}`);
+  if (!el) return;
+  const clamped = el.classList.toggle('clamped');
+  btn.textContent = clamped ? 'Read Full Passage' : 'Collapse';
+}
+
+async function loadStudentAssignments(force = false) {
+  if (LOADED_TABS.stuAsgn && !force) return;
+  const box = document.getElementById('stu-asgn-list');
+  if (box) box.innerHTML = loadingHtml('Loading your assignments...');
+  const res = await api('student_assignments');
+  if (!res.ok) return toast(res.error, true);
+  LOADED_TABS.stuAsgn = true;
+  STU_ASGN.list = res.assignments || [];
+  STU_ASGN.todayDate = res.today_date || new Date().toISOString().slice(0, 10);
+  renderStudentAssignments();
+}
+
+function renderStudentAssignments() {
+  const box = document.getElementById('stu-asgn-list');
+  if (!box) return;
+  let openedMap = {};
+  try { openedMap = JSON.parse(localStorage.getItem('sqr_asgn_opened') || '{}'); } catch {}
+
+  const today = STU_ASGN.todayDate || new Date().toISOString().slice(0, 10);
+  const filtered = (STU_ASGN.list || []).filter(a => {
+    if (STU_ASGN.showAll) return true;
+    // Active = Pending OR due_date >= today (or no due_date)
+    return !a.submitted || !a.due_date || a.due_date >= today;
+  });
+
+  if (!filtered.length) {
+    box.innerHTML = `<p style="color:var(--text-mute);font-size:0.82rem;text-align:center;padding:18px 8px;">${STU_ASGN.showAll ? 'No assignments issued for your class yet.' : 'No active assignments right now.'}</p>`;
+    return;
+  }
+
+  box.innerHTML = filtered.map(a => {
+    const isOverdue = !a.submitted && a.due_date && a.due_date < today;
+    const statusPill = a.submitted
+      ? '<span class="pill green">Submitted</span>'
+      : (isOverdue ? '<span class="pill red">Overdue</span>' : '<span class="pill amber">Pending</span>');
+    const dueText = a.due_date
+      ? `<span style="font-size:0.72rem;color:${isOverdue ? 'var(--red)' : 'var(--text-mute)'};font-weight:600;">Due: ${escapeHtmlSafe(a.due_date)}</span>`
+      : '<span style="font-size:0.72rem;color:var(--text-mute);">No due date</span>';
+
+    const descText = (a.description || '').trim();
+    const isLong = descText.length > 160 || (descText.match(/\n/g) || []).length >= 3;
+    const descHtml = descText
+      ? `<div><div id="stu-asgn-p-${a.id}" class="asgn-passage ${isLong ? 'clamped' : ''}">${escapeHtmlSafe(descText)}</div>${isLong ? `<button type="button" onclick="toggleAsgnPassage('${a.id}', this)" style="background:none;border:none;color:var(--accent);font-size:0.72rem;font-weight:700;cursor:pointer;margin-top:4px;">Read Full Passage</button>` : ''}</div>`
+      : '';
+
+    const matLink = sanitizeUrl(a.assignment_link);
+    const subLink = sanitizeUrl(a.submission_link);
+    const formOpenedNote = (!a.submitted && subLink && openedMap[a.id])
+      ? '<span style="font-size:0.7rem;color:var(--text-mute);">Form opened · Awaiting faculty tick</span>'
+      : '';
+
+    const linksHtml = (matLink || subLink) ? `
+      <div class="asgn-actions">
+        ${matLink ? `<a href="${escapeHtmlSafe(matLink)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost" style="text-decoration:none;padding:6px 11px;font-size:0.74rem;">View Material ↗</a>` : ''}
+        ${subLink ? `<a href="${escapeHtmlSafe(subLink)}" target="_blank" rel="noopener noreferrer" onclick="markFormOpenedLocal('${a.id}')" class="btn ${a.submitted ? 'btn-ghost' : 'btn-green'}" style="text-decoration:none;padding:6px 11px;font-size:0.74rem;">Submit Assignment ↗</a>` : ''}
+        ${formOpenedNote}
+      </div>` : '';
+
+    return `
+      <div class="asgn-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="pill blue">${escapeHtmlSafe(a.subject_name)}${a.subject_code ? ' · ' + escapeHtmlSafe(a.subject_code) : ''}</span>
+          ${statusPill}
+        </div>
+        <div style="font-weight:700;font-size:0.92rem;color:var(--text);">${escapeHtmlSafe(a.title)}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:0.72rem;color:var(--text-dim);">By ${escapeHtmlSafe(a.faculty_name)}</span>
+          ${dueText}
+        </div>
+        ${descHtml}
+        ${linksHtml}
+      </div>
+    `;
+  }).join('');
 }
 
 function stopStudentCamera() {
@@ -653,19 +765,28 @@ async function loadFacultyAssignments(force = false) {
     ? myClasses.map(c => `<option value="${c.id}">${c.name} (${c.code})</option>`).join('')
     : '<option value="">No assigned classes</option>';
   onAsgnClassChange();
-  document.getElementById('fac-asgn-list').innerHTML = FAC_ASGN.list.length ? FAC_ASGN.list.map(a => `
-    <div style="padding:14px;border-radius:12px;background:var(--bg-3);border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;">
-      <div>
-        <div style="font-weight:700;">${a.title}</div>
-        <div style="font-size:0.74rem;color:var(--text-dim);">${a.subject_name} · ${a.class_label} ${a.due_date ? '· Due ' + a.due_date : ''}</div>
-        <div style="margin-top:5px;"><span class="pill green">${a.submitted_count} Submitted</span></div>
+  document.getElementById('fac-asgn-list').innerHTML = FAC_ASGN.list.length ? FAC_ASGN.list.map(a => {
+    const matUrl = sanitizeUrl(a.assignment_link);
+    const subUrl = sanitizeUrl(a.submission_link);
+    return `
+    <div style="padding:14px;border-radius:12px;background:var(--bg-3);border:1px solid var(--border);display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+      <div style="min-width:0;flex:1;">
+        <div style="font-weight:700;">${escapeHtmlSafe(a.title)}</div>
+        <div style="font-size:0.74rem;color:var(--text-dim);">${escapeHtmlSafe(a.subject_name)} · ${escapeHtmlSafe(a.class_label)} ${a.due_date ? '· Due ' + escapeHtmlSafe(a.due_date) : ''}</div>
+        ${a.description ? `<div class="asgn-passage clamped" style="margin-top:6px;font-size:0.75rem;">${escapeHtmlSafe(a.description)}</div>` : ''}
+        <div style="margin-top:7px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <span class="pill green">${a.submitted_count} Submitted</span>
+          ${matUrl ? `<a href="${escapeHtmlSafe(matUrl)}" target="_blank" rel="noopener noreferrer" class="pill blue" style="text-decoration:none;">Material ↗</a>` : ''}
+          ${subUrl ? `<a href="${escapeHtmlSafe(subUrl)}" target="_blank" rel="noopener noreferrer" class="pill purple" style="text-decoration:none;">Submit Form ↗</a>` : ''}
+        </div>
       </div>
-      <div style="display:flex;gap:6px;">
+      <div style="display:flex;gap:6px;flex-shrink:0;">
         <button type="button" onclick="openAssignmentRoster('${a.id}')" class="btn btn-primary">Open Roster</button>
         <button type="button" onclick="deleteFacultyAssignment('${a.id}')" class="btn btn-danger" style="padding:8px 10px;">Del</button>
       </div>
     </div>
-  `).join('') : '<p style="color:var(--text-mute);font-size:0.82rem;">No assignments created yet.</p>';
+  `;
+  }).join('') : '<p style="color:var(--text-mute);font-size:0.82rem;">No assignments created yet.</p>';
 }
 
 async function createFacultyAssignment() {
@@ -674,6 +795,8 @@ async function createFacultyAssignment() {
   const res = await api('faculty_create_assignment', {
     title,
     description: document.getElementById('asgn-desc').value.trim(),
+    assignment_link: document.getElementById('asgn-link')?.value.trim() || '',
+    submission_link: document.getElementById('asgn-sub-link')?.value.trim() || '',
     class_id: document.getElementById('asgn-class').value,
     subject_id: document.getElementById('asgn-subject').value,
     due_date: document.getElementById('asgn-due').value || null
@@ -681,6 +804,8 @@ async function createFacultyAssignment() {
   if (!res.ok) return toast(res.error, true);
   document.getElementById('asgn-title').value = '';
   document.getElementById('asgn-desc').value = '';
+  if (document.getElementById('asgn-link')) document.getElementById('asgn-link').value = '';
+  if (document.getElementById('asgn-sub-link')) document.getElementById('asgn-sub-link').value = '';
   toast('Assignment created!');
   await loadFacultyAssignments(true);
 }
@@ -1157,33 +1282,42 @@ function promptEndFacultySession() {
   const delayMin = getEffectiveFacultyMailDelay();
   const laterBtn = document.getElementById('btn-end-sess-later');
   if (laterBtn) {
-    laterBtn.textContent = delayMin > 0
-      ? `No, Schedule in ${delayMin} min & End Session`
-      : 'No, Just End Session (No Mail)';
+    if (delayMin > 0) {
+      laterBtn.classList.remove('hidden');
+      laterBtn.textContent = `Schedule in ${delayMin} min & End Session`;
+    } else {
+      laterBtn.classList.add('hidden');
+    }
   }
   openModal('modal-end-sess-mail');
 }
 
-async function confirmEndSession(sendNow) {
+async function confirmEndSession(mode) {
   closeModal('modal-end-sess-mail');
   const sid = FAC_STATE.liveSession?.id;
-  if (sendNow) {
+  if (mode === 'send_now') {
     await emailFacultySessionReport();
-    await closeActiveSession();
+    await closeActiveSession(true);
     return;
   }
+  if (mode === 'skip') {
+    await closeActiveSession(true);
+    toast('Session closed without sending email.');
+    return;
+  }
+  // mode === 'schedule'
   const delayMin = getEffectiveFacultyMailDelay();
-  await closeActiveSession();
+  await closeActiveSession(false);
   if (sid && delayMin > 0) {
     toast(`Mail scheduled in ${delayMin} min for this lecture.`);
     setTimeout(() => { api('process_auto_emails', { session_id: sid, delay_minutes: delayMin }); }, delayMin * 60 * 1000 + 2000);
   }
 }
 
-async function closeActiveSession() {
+async function closeActiveSession(skipAutoEmail = false) {
   const s = CURRENT_USER?.role === 'cr' ? CR_STATE.liveSession : FAC_STATE.liveSession;
   if (!s) return;
-  await api('close_session', { session_id: s.id });
+  await api('close_session', { session_id: s.id, skip_auto_email: Boolean(skipAutoEmail) });
   clearSessionLoops();
   closeModal('modal-projector');
   toast('Session closed.');

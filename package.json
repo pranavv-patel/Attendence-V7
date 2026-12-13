@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v9",
-  "version": "9.2.0",
-  "description": "SmartQR Attendance v9.2 - Aesthetic Admin Sidebar, Multi-Class Semesters & Strict Merge Isolation, Admin-Only Faculty Mail Timers, and Header Extra/Proxy Lecture Modal",
+  "version": "9.3.0",
+  "description": "SmartQR Attendance v9.3 - 3-Option End Session Modal, Student My Assignments Tab (Click-to-Load), Material & Submission Links + Long Passage, and Refined Minimalist UI",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"

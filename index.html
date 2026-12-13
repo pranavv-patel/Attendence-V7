@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v9.2</title>
+<title>SmartQR Attendance v9.3</title>
 <link rel="icon" type="image/png" href="assets/logo.png">
 <link rel="apple-touch-icon" href="assets/logo.png">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -259,7 +259,7 @@
   .bottom-nav {
     position: fixed; bottom: 0; left: 0; right: 0; z-index: 60;
     background: var(--topbar-bg); backdrop-filter: blur(12px); border-top: 1px solid var(--border);
-    display: grid; grid-template-columns: repeat(3, 1fr); max-width: 520px; margin: 0 auto;
+    display: grid; grid-template-columns: repeat(4, 1fr); max-width: 520px; margin: 0 auto;
   }
   .bottom-nav button {
     padding: 13px 6px; border: none; background: transparent; color: var(--text-mute);
@@ -299,6 +299,10 @@
   .spin-inline { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(56,189,248,0.25); border-top-color: var(--accent); border-radius: 50%; animation: spinAnim 0.7s linear infinite; vertical-align: middle; margin-right: 6px; }
   @keyframes spinAnim { to { transform: rotate(360deg); } }
   .loading-box { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 26px 14px; color: var(--text-dim); font-size: 0.82rem; font-weight: 600; }
+  .asgn-card { padding: 15px 16px; border-radius: 12px; background: var(--bg-3); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+  .asgn-passage { font-size: 0.8rem; color: var(--text-dim); line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+  .asgn-passage.clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .asgn-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 2px; }
   .perm-grid label { display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text); }
 
   @media print {
@@ -432,6 +436,24 @@
         </div>
       </div>
 
+      <div id="stu-tab-assignments" class="hidden">
+        <div class="panel">
+          <div class="panel-head" style="margin-bottom:12px;">
+            <div>
+              <h3>My Assignments</h3>
+              <small>Active assignments issued by your faculty</small>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button type="button" id="stu-asgn-filter-btn" onclick="toggleStudentAsgnFilter()" class="btn btn-ghost" style="padding:6px 10px;font-size:0.74rem;">Show All</button>
+              <button type="button" onclick="loadStudentAssignments(true)" class="btn btn-primary" style="padding:6px 10px;font-size:0.74rem;">Refresh</button>
+            </div>
+          </div>
+          <div id="stu-asgn-list" style="display:flex;flex-direction:column;gap:12px;">
+            <p style="color:var(--text-mute);font-size:0.8rem;">Tap Refresh to load your assignments.</p>
+          </div>
+        </div>
+      </div>
+
       <div id="stu-tab-device" class="hidden">
         <div class="panel">
           <h3 style="margin-bottom:4px;">Device Change Request</h3>
@@ -450,9 +472,10 @@
     </main>
 
     <nav class="bottom-nav">
-      <button type="button" data-stu-tab="scan" onclick="switchStudentTab('scan')" class="active">1. Scan QR</button>
-      <button type="button" data-stu-tab="password" onclick="switchStudentTab('password')">2. Password</button>
-      <button type="button" data-stu-tab="device" onclick="switchStudentTab('device')">3. Device Req</button>
+      <button type="button" data-stu-tab="scan" onclick="switchStudentTab('scan')" class="active">Scan QR</button>
+      <button type="button" data-stu-tab="password" onclick="switchStudentTab('password')">Password</button>
+      <button type="button" data-stu-tab="assignments" onclick="switchStudentTab('assignments')">Assignments</button>
+      <button type="button" data-stu-tab="device" onclick="switchStudentTab('device')">Device Req</button>
     </nav>
   </div>
 </section>
@@ -666,8 +689,14 @@
               <select id="asgn-subject" class="input-box"></select>
               <input id="asgn-due" type="date" class="input-box">
             </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-              <input id="asgn-desc" placeholder="Short instructions (optional)" class="input-box" style="flex:1;min-width:200px;">
+            <div class="grid-2" style="margin-bottom:10px;">
+              <input id="asgn-link" type="url" placeholder="Material / Reference Link (Optional — Google Drive, Docs, PDF)" class="input-box">
+              <input id="asgn-sub-link" type="url" placeholder="Submit Assignment Link (Optional — Google Form URL)" class="input-box">
+            </div>
+            <div style="margin-bottom:10px;">
+              <textarea id="asgn-desc" rows="3" placeholder="Detailed instructions, questions, or long reading passage (optional, up to 5,000 characters)..." class="input-box" style="resize:vertical;line-height:1.5;"></textarea>
+            </div>
+            <div style="display:flex;justify-content:flex-end;">
               <button type="button" onclick="createFacultyAssignment()" class="btn btn-primary">+ Create Assignment</button>
             </div>
           </div>
@@ -722,12 +751,12 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v9.2</small>
+          <small>Admin Console v9.3</small>
         </div>
       </div>
 
       <details class="nav-group" open>
-        <summary><span class="g-left"><span class="g-ico">⚡</span>Operations</span><span class="chev">▸</span></summary>
+        <summary><span class="g-left"><span class="g-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg></span>Operations</span><span class="chev">▸</span></summary>
         <div class="nav-group-items">
           <button type="button" class="nav-item active" data-adm-tab="dashboard" onclick="switchAdminTab('dashboard')">Dashboard</button>
           <button type="button" class="nav-item" data-adm-tab="sessions" onclick="switchAdminTab('sessions')">Live &amp; Proxy <span class="nav-badge" id="adm-live-badge">0</span></button>
@@ -736,7 +765,7 @@
       </details>
 
       <details class="nav-group">
-        <summary><span class="g-left"><span class="g-ico">📚</span>Academics</span><span class="chev">▸</span></summary>
+        <summary><span class="g-left"><span class="g-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>Academics</span><span class="chev">▸</span></summary>
         <div class="nav-group-items">
           <button type="button" class="nav-item" data-adm-tab="academics" onclick="switchAdminTab('academics')">Classes, Sems &amp; Timetable</button>
           <button type="button" class="nav-item" data-adm-tab="export" onclick="switchAdminTab('export')">Export Reports (CSV/PDF)</button>
@@ -744,14 +773,14 @@
       </details>
 
       <details class="nav-group">
-        <summary><span class="g-left"><span class="g-ico">👥</span>People &amp; Access</span><span class="chev">▸</span></summary>
+        <summary><span class="g-left"><span class="g-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>People &amp; Access</span><span class="chev">▸</span></summary>
         <div class="nav-group-items">
           <button type="button" class="nav-item" data-adm-tab="users" onclick="switchAdminTab('users')">Users, CRs &amp; Sub-Admins</button>
         </div>
       </details>
 
       <details class="nav-group">
-        <summary><span class="g-left"><span class="g-ico">⚙️</span>System Settings</span><span class="chev">▸</span></summary>
+        <summary><span class="g-left"><span class="g-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>System Settings</span><span class="chev">▸</span></summary>
         <div class="nav-group-items">
           <button type="button" class="nav-item" data-adm-tab="branding" onclick="switchAdminTab('branding')">Branding &amp; Privacy</button>
           <button type="button" class="nav-item" data-adm-tab="geofence" onclick="switchAdminTab('geofence')">GPS &amp; Geofence</button>
@@ -1384,17 +1413,18 @@
   </div>
 </div>
 
-<!-- Faculty End Session Mail Confirmation Modal -->
+<!-- Faculty End Session Mail Confirmation Modal (3 Choices) -->
 <div id="modal-end-sess-mail" class="modal-overlay hidden">
-  <div class="modal-card" style="max-width:410px;text-align:center;">
+  <div class="modal-card" style="max-width:420px;text-align:center;">
     <div class="modal-head">
       <h3>End Attendance Session</h3>
       <button type="button" class="btn btn-ghost" onclick="closeModal('modal-end-sess-mail')">✕</button>
     </div>
-    <p id="end-sess-mail-msg" style="font-size:0.85rem;color:var(--text-dim);margin-bottom:18px;">Would you like to send this lecture's attendance on Mail right now?</p>
+    <p id="end-sess-mail-msg" style="font-size:0.84rem;color:var(--text-dim);margin-bottom:18px;">Choose how you would like to handle the lecture attendance email before closing.</p>
     <div style="display:flex;flex-direction:column;gap:10px;">
-      <button type="button" onclick="confirmEndSession(true)" class="btn btn-green btn-full">Yes, Send Mail Now &amp; End Session</button>
-      <button type="button" onclick="confirmEndSession(false)" class="btn btn-amber btn-full" id="btn-end-sess-later">No, Schedule per Admin Timer &amp; End</button>
+      <button type="button" onclick="confirmEndSession('send_now')" class="btn btn-green btn-full">Send Mail Now &amp; End Session</button>
+      <button type="button" onclick="confirmEndSession('schedule')" class="btn btn-amber btn-full" id="btn-end-sess-later">Schedule in 15 min &amp; End Session</button>
+      <button type="button" onclick="confirmEndSession('skip')" class="btn btn-danger btn-full">Close — Do Not Send Mail</button>
     </div>
   </div>
 </div>
@@ -1475,6 +1505,6 @@
   </div>
 </div>
 
-<script src="js/app.js?v=9.2"></script>
+<script src="js/app.js?v=9.3"></script>
 </body>
 </html>

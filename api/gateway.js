@@ -1198,11 +1198,15 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
     if (action === 'close_session') {
       const sess = requireRole(req, res, ['cr', 'faculty', 'admin']);
       if (!sess) return;
+      const patch = { is_active: false, closed_at: new Date().toISOString() };
+      if (body.skip_auto_email === true) {
+        patch.auto_email_sent = true;
+      }
       await sbFetch(`attendance_sessions?id=eq.${body.session_id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ is_active: false, closed_at: new Date().toISOString() })
+        body: JSON.stringify(patch)
       });
-      await logAudit('SESSION_CLOSED', sess.id, `Closed session ${body.session_id}`);
+      await logAudit('SESSION_CLOSED', sess.id, `Closed session ${body.session_id}${body.skip_auto_email ? ' (Mail skipped)' : ''}`);
       return res.json({ ok: true });
     }
 
@@ -1276,7 +1280,9 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
         method: 'POST',
         body: JSON.stringify({
           title,
-          description: String(body.description || '').slice(0, 500),
+          description: String(body.description || '').slice(0, 5000),
+          assignment_link: cleanNullableText(body.assignment_link) || '',
+          submission_link: cleanNullableText(body.submission_link) || '',
           class_id: mergedIds[0],
           class_ids: mergedIds,
           subject_id: subjectId,
@@ -1352,6 +1358,45 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       await sbFetch(`assignments?id=eq.${body.assignment_id}`, { method: 'DELETE' });
       return res.json({ ok: true });
     }
+
+    if (action === 'student_assignments') {
+      const sess = requireRole(req, res, ['student', 'cr']);
+      if (!sess) return;
+      const uRows = await sbFetch(`users?id=eq.${sess.id}&select=id,class_id`);
+      const stu = uRows?.[0];
+      if (!stu?.class_id) return res.json({ ok: true, assignments: [] });
+
+      const [allAsgns, subjects, faculty, mySubs] = await Promise.all([
+        sbFetch('assignments?order=due_date.asc.nullslast,created_at.desc&select=*'),
+        sbFetch('subjects?select=id,name,code'),
+        sbFetch('users?role=in.(faculty,admin)&select=id,full_name'),
+        sbFetch(`assignment_submissions?student_id=eq.${sess.id}&select=assignment_id,submitted,remarks,updated_at`)
+      ]);
+
+      const subMap = Object.fromEntries((subjects || []).map(s => [s.id, s]));
+      const facMap = Object.fromEntries((faculty || []).map(f => [f.id, f]));
+      const mySubMap = Object.fromEntries((mySubs || []).map(x => [x.assignment_id, x]));
+
+      const mine = (allAsgns || [])
+        .filter(a => normalizeClassIds(a.class_id, a.class_ids).includes(stu.class_id))
+        .map(a => ({
+          id: a.id,
+          title: a.title,
+          description: a.description || '',
+          assignment_link: a.assignment_link || '',
+          submission_link: a.submission_link || '',
+          due_date: a.due_date || null,
+          created_at: a.created_at,
+          subject_name: subMap[a.subject_id]?.name || 'Subject',
+          subject_code: subMap[a.subject_id]?.code || '',
+          faculty_name: facMap[a.faculty_id]?.full_name || 'Faculty',
+          submitted: Boolean(mySubMap[a.id]?.submitted),
+          remarks: mySubMap[a.id]?.remarks || ''
+        }));
+
+      return res.json({ ok: true, assignments: mine, today_date: getISTClock().dateStr });
+    }
+
 
     // ================= v8.6: AUTOMATED EMAIL CRON / PROCESSOR =================
     if (action === 'process_auto_emails') {

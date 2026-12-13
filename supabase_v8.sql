@@ -869,3 +869,9 @@ ALTER TABLE timetable_slots
 UPDATE timetable_slots
 SET semester_ids = ARRAY[semester_id]
 WHERE semester_id IS NOT NULL AND (semester_ids IS NULL OR cardinality(semester_ids) = 0);
+
+-- ================= v9.3 UPGRADES =================
+-- Rich Assignments: optional Material Link + optional Google Form Submission Link
+ALTER TABLE assignments
+  ADD COLUMN IF NOT EXISTS assignment_link TEXT DEFAULT '',
+  ADD COLUMN IF NOT EXISTS submission_link TEXT DEFAULT '';
