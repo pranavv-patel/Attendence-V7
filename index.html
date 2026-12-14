@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v9.3</title>
+<title>SmartQR Attendance v9.4</title>
 <link rel="icon" type="image/png" href="assets/logo.png">
 <link rel="apple-touch-icon" href="assets/logo.png">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -307,8 +307,8 @@
 
   @media print {
     body * { visibility: hidden; }
-    #print-export-area, #print-export-area * { visibility: visible; }
-    #print-export-area { position: absolute; left: 0; top: 0; width: 100%; background: #fff; color: #000; padding: 16px; }
+    #print-export-area, #print-export-area *, #print-stu-profile-area, #print-stu-profile-area * { visibility: visible; }
+    #print-export-area, #print-stu-profile-area { position: absolute; left: 0; top: 0; width: 100%; background: #fff; color: #000; padding: 16px; }
   }
   @media (max-width: 1024px) {
     .chart-row, .session-grid, .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
@@ -751,7 +751,7 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v9.3</small>
+          <small>Admin Console v9.4</small>
         </div>
       </div>
 
@@ -776,6 +776,7 @@
         <summary><span class="g-left"><span class="g-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>People &amp; Access</span><span class="chev">▸</span></summary>
         <div class="nav-group-items">
           <button type="button" class="nav-item" data-adm-tab="users" onclick="switchAdminTab('users')">Users, CRs &amp; Sub-Admins</button>
+          <button type="button" class="nav-item" data-adm-tab="student_profile" onclick="switchAdminTab('student_profile')">Student Profile</button>
         </div>
       </details>
 
@@ -893,6 +894,106 @@
               <thead><tr><th>Role</th><th>Name</th><th>Identifiers / FAC-ID</th><th>Class</th><th>Device Status</th><th>Actions</th></tr></thead>
               <tbody id="adm-users-tbody"></tbody>
             </table>
+          </div>
+        </div>
+
+        <!-- Admin Tab: Student 360 Profile -->
+        <div class="page" id="adm-tab-student_profile">
+          <div class="panel">
+            <div class="panel-head" style="margin-bottom:12px;">
+              <div>
+                <h3>Student 360° Profile</h3>
+                <small>Inspect individual student details, subject-wise &amp; date-wise attendance, and assignment status.</small>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;" id="sp-export-btns" class="hidden">
+                <button type="button" onclick="downloadStudentProfileCsv()" class="btn btn-green">⬇ Download CSV</button>
+                <button type="button" onclick="window.print()" class="btn btn-ghost">Print / PDF</button>
+              </div>
+            </div>
+            <div class="grid-3" style="align-items:end;">
+              <div class="field" style="margin:0;">
+                <label>Filter by Class</label>
+                <select id="sp-class-filter" onchange="renderStudentProfilePicker()" class="input-box"></select>
+              </div>
+              <div class="field" style="margin:0;">
+                <label>Search Student (Roll / Enroll / Name)</label>
+                <input id="sp-search-input" oninput="renderStudentProfilePicker()" placeholder="Type to filter student list..." class="input-box">
+              </div>
+              <div class="field" style="margin:0;">
+                <label>Select Student</label>
+                <select id="sp-student-select" onchange="loadAdminStudentProfile(this.value)" class="input-box"></select>
+              </div>
+            </div>
+          </div>
+
+          <div id="sp-empty-state" class="panel" style="text-align:center;padding:30px 18px;color:var(--text-mute);font-size:0.84rem;">
+            Select a student above (or click <strong>View</strong> on any student in Users) to load their full profile.
+          </div>
+
+          <div id="print-stu-profile-area" class="hidden">
+            <div class="panel">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+                <div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <h3 id="sp-name" style="font-size:1.15rem;">Student Name</h3>
+                    <span id="sp-role-pill" class="pill green">STUDENT</span>
+                    <span id="sp-dev-pill" class="pill amber">Unbound</span>
+                  </div>
+                  <div id="sp-meta-line" style="font-size:0.78rem;color:var(--text-dim);margin-top:4px;"></div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <label style="font-size:0.7rem;font-weight:700;color:var(--accent);text-transform:uppercase;">Semester</label>
+                  <select id="sp-sem-filter" onchange="renderAdminStudentProfileData()" class="input-box" style="width:auto;padding:7px 10px;font-size:0.78rem;"></select>
+                </div>
+              </div>
+
+              <div class="stats-grid" style="margin-bottom:0;">
+                <div class="stat-card" id="sp-kpi-pct-card"><div class="stat-value" id="sp-kpi-pct">0%</div><div class="stat-label">Overall Attendance</div></div>
+                <div class="stat-card green"><div class="stat-value" id="sp-kpi-pres">0</div><div class="stat-label">Present + OD</div></div>
+                <div class="stat-card red"><div class="stat-value" id="sp-kpi-abs">0</div><div class="stat-label">Absent</div></div>
+                <div class="stat-card amber"><div class="stat-value" id="sp-kpi-asgn">0 / 0</div><div class="stat-label">Assignments Submitted</div></div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;border-bottom:1px solid var(--border);padding-bottom:12px;margin-bottom:14px;">
+                <button type="button" class="btn btn-primary" data-sp-sub="subject" onclick="switchStudentProfileSubTab('subject')">Subject-Wise Attendance</button>
+                <button type="button" class="btn btn-ghost" data-sp-sub="date" onclick="switchStudentProfileSubTab('date')">Date-Wise Attendance</button>
+                <button type="button" class="btn btn-ghost" data-sp-sub="assignments" onclick="switchStudentProfileSubTab('assignments')">All Assignments</button>
+              </div>
+
+              <div id="sp-sub-subject">
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Subject</th><th>Present (P)</th><th>OD</th><th>Absent (A)</th><th>Total</th><th>%</th><th>Status</th></tr></thead>
+                    <tbody id="sp-subj-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div id="sp-sub-date" class="hidden">
+                <div class="grid-3" style="margin-bottom:12px;">
+                  <select id="sp-date-subj-filter" onchange="renderStudentDateWiseTable()" class="input-box"></select>
+                  <input id="sp-date-from" type="date" onchange="renderStudentDateWiseTable()" class="input-box">
+                  <input id="sp-date-to" type="date" onchange="renderStudentDateWiseTable()" class="input-box">
+                </div>
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Date</th><th>Session ID</th><th>Subject</th><th>Status</th><th>Method</th></tr></thead>
+                    <tbody id="sp-date-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div id="sp-sub-assignments" class="hidden">
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Subject</th><th>Assignment Title</th><th>Due Date</th><th>Status</th></tr></thead>
+                    <tbody id="sp-asgn-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1505,6 +1606,6 @@
   </div>
 </div>
 
-<script src="js/app.js?v=9.3"></script>
+<script src="js/app.js?v=9.4"></script>
 </body>
 </html>

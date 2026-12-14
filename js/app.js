@@ -12,6 +12,7 @@ let ADM_EDIT_ATT = { sessionId: null, session: null, roster: [] };
 let FAC_ASGN = { list: [], current: null, roster: [], allowedPairs: [], classes: [], subjects: [] };
 let STU_ATT_OK_TIMER = null;
 let STU_ASGN = { list: [], todayDate: '', showAll: false };
+let ADM_SP = { student: null, semesters: [], sessions: [], assignments: [], todayDate: '', activeSub: 'subject' };
 
 const LOADED_TABS = {
   stuAsgn: false, crToday: false, facLiveSetup: false, facClasses: false, facMatrix: false,
@@ -1328,17 +1329,18 @@ async function closeActiveSession(skipAutoEmail = false) {
 // ================= ADMIN PORTAL (LAZY TABS) =================
 async function switchAdminTab(tab) {
   CURRENT_ADMIN_TAB = tab;
-  ['dashboard', 'users', 'academics', 'sessions', 'export', 'devices', 'branding', 'geofence', 'mailers', 'performance'].forEach(t => document.getElementById(`adm-tab-${t}`).classList.toggle('active', t === tab));
+  ['dashboard', 'users', 'student_profile', 'academics', 'sessions', 'export', 'devices', 'branding', 'geofence', 'mailers', 'performance'].forEach(t => document.getElementById(`adm-tab-${t}`).classList.toggle('active', t === tab));
   document.querySelectorAll('[data-adm-tab]').forEach(b => b.classList.toggle('active', b.dataset.admTab === tab));
   document.getElementById('adm-sidebar').classList.remove('open');
   const titles = {
-    dashboard: 'Dashboard <span>Overview</span>', users: 'Users, CRs <span>& Bulk CSV</span>',
+    dashboard: 'Dashboard <span>Overview</span>', users: 'Users, CRs <span>& Bulk CSV</span>', student_profile: 'Student <span>360° Profile</span>',
     academics: 'Classes <span>& Timetable Matrix</span>', sessions: 'Live Sessions <span>& Proxy</span>',
     export: 'Export <span>Attendance Reports</span>', devices: 'Alerts, Devices <span>& Audit Logs</span>', branding: 'Branding <span>& Privacy</span>', geofence: 'GPS <span>& Geofence</span>', mailers: 'Mailers <span>(SMTP & OTP)</span>', performance: 'Timers <span>& Performance</span>'
   };
   document.getElementById('adm-page-title').innerHTML = titles[tab] || tab;
   if (tab === 'dashboard' && !LOADED_TABS.admDashboard) await loadAdminDashboard(false);
   else if (tab === 'users' && !LOADED_TABS.admUsers) await loadAdminUsers(false);
+  else if (tab === 'student_profile') await initAdminStudentProfileTab();
   else if (tab === 'academics' && !LOADED_TABS.admAcademics) await loadAdminAcademics(false);
   else if (tab === 'sessions' && !LOADED_TABS.admSessions) await loadAdminSessions(false);
   else if (tab === 'export' && !LOADED_TABS.admExport) await loadAdminExportSetup(false);
@@ -1352,6 +1354,7 @@ async function switchAdminTab(tab) {
 async function refreshCurrentAdminTab() {
   if (CURRENT_ADMIN_TAB === 'dashboard') await loadAdminDashboard(true);
   else if (CURRENT_ADMIN_TAB === 'users') await loadAdminUsers(true);
+  else if (CURRENT_ADMIN_TAB === 'student_profile' && ADM_SP.student) await loadAdminStudentProfile(ADM_SP.student.id);
   else if (CURRENT_ADMIN_TAB === 'academics') await loadAdminAcademics(true);
   else if (CURRENT_ADMIN_TAB === 'sessions') await loadAdminSessions(true);
   else if (CURRENT_ADMIN_TAB === 'export') await loadAdminExportSetup(true);
@@ -1440,6 +1443,228 @@ async function loadAdminUsers(force = false) {
   renderAdminUsersTable();
 }
 
+
+// ================= ADMIN STUDENT 360 PROFILE =================
+async function initAdminStudentProfileTab() {
+  if (!LOADED_TABS.admUsers) await loadAdminUsers(false);
+  const clsSel = document.getElementById('sp-class-filter');
+  if (clsSel) {
+    const prev = clsSel.value;
+    clsSel.innerHTML = '<option value="">All Classes</option>' + (ADM_STATE.classes || []).map(c => `<option value="${c.id}">${c.name} (${c.code})</option>`).join('');
+    if (prev) clsSel.value = prev;
+  }
+  renderStudentProfilePicker();
+}
+
+function renderStudentProfilePicker() {
+  const clsId = document.getElementById('sp-class-filter')?.value || '';
+  const q = (document.getElementById('sp-search-input')?.value || '').trim().toLowerCase();
+  const sel = document.getElementById('sp-student-select');
+  if (!sel) return;
+  const students = (ADM_STATE.users || [])
+    .filter(u => (u.role === 'student' || u.role === 'cr') && (!clsId || u.class_id === clsId) && (!q || (u.full_name || '').toLowerCase().includes(q) || (u.roll_no || '').toLowerCase().includes(q) || (u.enrollment_no || '').toLowerCase().includes(q)))
+    .sort((a, b) => String(a.roll_no || a.enrollment_no || '').localeCompare(String(b.roll_no || b.enrollment_no || ''), undefined, { numeric: true }));
+
+  const curVal = ADM_SP.student?.id || sel.value;
+  sel.innerHTML = '<option value="">-- Select Student (' + students.length + ') --</option>' + students.map(s =>
+    `<option value="${s.id}">${s.roll_no ? 'Roll ' + s.roll_no + ' · ' : ''}${s.full_name} (${s.classes?.code || '-'})</option>`
+  ).join('');
+  if (curVal && students.some(s => s.id === curVal)) sel.value = curVal;
+}
+
+async function openAdminStudentProfileById(studentId) {
+  await switchAdminTab('student_profile');
+  const sel = document.getElementById('sp-student-select');
+  if (sel) sel.value = studentId;
+  await loadAdminStudentProfile(studentId);
+}
+
+async function loadAdminStudentProfile(studentId) {
+  if (!studentId) {
+    ADM_SP.student = null;
+    document.getElementById('sp-empty-state')?.classList.remove('hidden');
+    document.getElementById('print-stu-profile-area')?.classList.add('hidden');
+    document.getElementById('sp-export-btns')?.classList.add('hidden');
+    return;
+  }
+  const res = await api('admin_student_profile', { student_id: studentId });
+  if (!res.ok) return toast(res.error, true);
+
+  ADM_SP.student = res.student;
+  ADM_SP.semesters = res.semesters || [];
+  ADM_SP.sessions = res.sessions || [];
+  ADM_SP.assignments = res.assignments || [];
+  ADM_SP.todayDate = res.today_date || new Date().toISOString().slice(0, 10);
+
+  document.getElementById('sp-empty-state')?.classList.add('hidden');
+  document.getElementById('print-stu-profile-area')?.classList.remove('hidden');
+  document.getElementById('sp-export-btns')?.classList.remove('hidden');
+
+  const st = ADM_SP.student;
+  document.getElementById('sp-name').textContent = st.full_name;
+  const rolePill = document.getElementById('sp-role-pill');
+  rolePill.textContent = (st.role || 'student').toUpperCase();
+  rolePill.className = st.role === 'cr' ? 'pill amber' : 'pill green';
+  const devPill = document.getElementById('sp-dev-pill');
+  devPill.textContent = st.device_fp ? 'Device Bound' : 'Device Unbound';
+  devPill.className = st.device_fp ? 'pill green' : 'pill amber';
+
+  const metaParts = [
+    st.classes?.name ? `Class: ${st.classes.name} (${st.classes.code})` : 'No Class',
+    st.roll_no ? `Roll: ${st.roll_no}` : '',
+    st.enrollment_no ? `Enroll: ${st.enrollment_no}` : '',
+    st.email || '',
+    st.contact_no || ''
+  ].filter(Boolean);
+  document.getElementById('sp-meta-line').textContent = metaParts.join(' · ');
+
+  // Populate Semester filter
+  const semSel = document.getElementById('sp-sem-filter');
+  if (ADM_SP.semesters.length) {
+    semSel.innerHTML = ADM_SP.semesters.map(s => `<option value="${s.id}">${s.sem_name}${s.is_active ? ' (Active)' : ''}</option>`).join('') + '<option value="ALL">All Time</option>';
+    const active = ADM_SP.semesters.find(s => s.is_active);
+    semSel.value = active ? active.id : 'ALL';
+  } else {
+    semSel.innerHTML = '<option value="ALL">All Time</option>';
+  }
+
+  document.getElementById('sp-date-from').value = '';
+  document.getElementById('sp-date-to').value = '';
+  switchStudentProfileSubTab('subject');
+  renderAdminStudentProfileData();
+}
+
+function getFilteredStudentSessions() {
+  const semId = document.getElementById('sp-sem-filter')?.value || 'ALL';
+  if (semId === 'ALL') return ADM_SP.sessions || [];
+  const sem = (ADM_SP.semesters || []).find(s => s.id === semId);
+  if (!sem) return ADM_SP.sessions || [];
+  return (ADM_SP.sessions || []).filter(x => {
+    if (sem.start_date && x.session_date < sem.start_date) return false;
+    if (sem.end_date && x.session_date > sem.end_date) return false;
+    return true;
+  });
+}
+
+function renderAdminStudentProfileData() {
+  const sessions = getFilteredStudentSessions();
+  const total = sessions.length;
+  const pres = sessions.filter(s => s.status === 'P' || s.status === 'OD').length;
+  const abs = total - pres;
+  const pct = total > 0 ? Math.round((pres / total) * 1000) / 10 : 0;
+
+  document.getElementById('sp-kpi-pct').textContent = `${pct}%`;
+  const pctCard = document.getElementById('sp-kpi-pct-card');
+  if (pctCard) pctCard.className = `stat-card ${total === 0 ? '' : (pct >= 75 ? 'green' : 'red')}`;
+  document.getElementById('sp-kpi-pres').textContent = String(pres);
+  document.getElementById('sp-kpi-abs').textContent = String(abs);
+
+  const asgns = ADM_SP.assignments || [];
+  const asgnDone = asgns.filter(a => a.submitted).length;
+  document.getElementById('sp-kpi-asgn').textContent = `${asgnDone} / ${asgns.length}`;
+
+  // 1. Subject-Wise Attendance Table
+  const bySub = new Map();
+  for (const s of sessions) {
+    if (!bySub.has(s.subject_id)) {
+      bySub.set(s.subject_id, { name: s.subject_name, code: s.subject_code, p: 0, od: 0, a: 0, total: 0 });
+    }
+    const row = bySub.get(s.subject_id);
+    row.total++;
+    if (s.status === 'P') row.p++;
+    else if (s.status === 'OD') row.od++;
+    else row.a++;
+  }
+  const subRows = [...bySub.values()].sort((a, b) => a.name.localeCompare(b.name));
+  document.getElementById('sp-subj-tbody').innerHTML = subRows.length ? subRows.map(r => {
+    const spct = r.total ? Math.round(((r.p + r.od) / r.total) * 1000) / 10 : 0;
+    return `
+      <tr>
+        <td><strong>${escapeHtmlSafe(r.name)}</strong> <span class="mono" style="color:var(--accent);">${r.code ? '(' + escapeHtmlSafe(r.code) + ')' : ''}</span></td>
+        <td style="color:var(--green);font-weight:700;">${r.p}</td>
+        <td style="color:var(--amber);font-weight:700;">${r.od}</td>
+        <td style="color:var(--red);font-weight:700;">${r.a}</td>
+        <td>${r.total}</td>
+        <td><strong>${spct}%</strong></td>
+        <td><span class="pill ${spct >= 75 ? 'green' : 'red'}">${spct >= 75 ? 'Eligible' : 'Defaulter'}</span></td>
+      </tr>`;
+  }).join('') : '<tr><td colspan="7" style="text-align:center;">No attendance records in this period.</td></tr>';
+
+  // Populate Date-Wise Subject Filter
+  const dsSel = document.getElementById('sp-date-subj-filter');
+  if (dsSel) {
+    dsSel.innerHTML = '<option value="">All Subjects</option>' + [...bySub.entries()].map(([id, r]) => `<option value="${id}">${escapeHtmlSafe(r.name)}</option>`).join('');
+  }
+  renderStudentDateWiseTable();
+
+  // 3. All Assignments Table
+  const today = ADM_SP.todayDate || new Date().toISOString().slice(0, 10);
+  document.getElementById('sp-asgn-tbody').innerHTML = asgns.length ? asgns.map(a => {
+    const isOverdue = !a.submitted && a.due_date && a.due_date < today;
+    const pill = a.submitted
+      ? '<span class="pill green">Submitted</span>'
+      : (isOverdue ? '<span class="pill red">Overdue</span>' : '<span class="pill amber">Pending</span>');
+    return `
+      <tr>
+        <td><span class="pill blue">${escapeHtmlSafe(a.subject_name)}</span></td>
+        <td><strong>${escapeHtmlSafe(a.title)}</strong></td>
+        <td class="mono">${a.due_date || '-'}</td>
+        <td>${pill}</td>
+      </tr>`;
+  }).join('') : '<tr><td colspan="4" style="text-align:center;">No assignments issued for this class yet.</td></tr>';
+}
+
+function renderStudentDateWiseTable() {
+  const subjId = document.getElementById('sp-date-subj-filter')?.value || '';
+  const fromD = document.getElementById('sp-date-from')?.value || '';
+  const toD = document.getElementById('sp-date-to')?.value || '';
+  const list = getFilteredStudentSessions().filter(s => {
+    if (subjId && s.subject_id !== subjId) return false;
+    if (fromD && s.session_date < fromD) return false;
+    if (toD && s.session_date > toD) return false;
+    return true;
+  });
+  document.getElementById('sp-date-tbody').innerHTML = list.length ? list.map(s => `
+    <tr>
+      <td class="mono">${s.session_date}</td>
+      <td class="mono" style="color:var(--accent);">${escapeHtmlSafe(s.session_code)}</td>
+      <td><strong>${escapeHtmlSafe(s.subject_name)}</strong></td>
+      <td><span class="pill ${s.status === 'P' ? 'green' : (s.status === 'OD' ? 'amber' : 'red')}">${s.status}</span></td>
+      <td>${escapeHtmlSafe(s.marked_via || '-')}</td>
+    </tr>
+  `).join('') : '<tr><td colspan="5" style="text-align:center;">No lectures match these filters.</td></tr>';
+}
+
+function switchStudentProfileSubTab(sub) {
+  ADM_SP.activeSub = sub;
+  ['subject', 'date', 'assignments'].forEach(t => {
+    document.getElementById(`sp-sub-${t}`)?.classList.toggle('hidden', t !== sub);
+  });
+  document.querySelectorAll('[data-sp-sub]').forEach(b => {
+    const active = b.dataset.spSub === sub;
+    b.className = active ? 'btn btn-primary' : 'btn btn-ghost';
+  });
+}
+
+function downloadStudentProfileCsv() {
+  if (!ADM_SP.student) return;
+  const st = ADM_SP.student;
+  const sessions = getFilteredStudentSessions();
+  const rows = [
+    ['Student', st.full_name, 'Roll No', st.roll_no || '-', 'Enrollment', st.enrollment_no || '-', 'Class', st.classes?.name || '-'],
+    [],
+    ['DATE-WISE ATTENDANCE'],
+    ['Date', 'Session ID', 'Subject', 'Status', 'Method'],
+    ...sessions.map(s => [s.session_date, s.session_code, s.subject_name, s.status, s.marked_via || '-']),
+    [],
+    ['ASSIGNMENTS'],
+    ['Subject', 'Title', 'Due Date', 'Status'],
+    ...(ADM_SP.assignments || []).map(a => [a.subject_name, a.title, a.due_date || '-', a.submitted ? 'Submitted' : 'Pending'])
+  ];
+  const safeName = (st.roll_no || st.full_name || 'student').replace(/[^a-z0-9]/gi, '_');
+  downloadCsvFile(`student_profile_${safeName}.csv`, rows);
+}
+
 function renderAdminUsersTable() {
   const q = (document.getElementById('adm-user-search')?.value || '').trim().toLowerCase();
   const rf = document.getElementById('adm-user-role-filter')?.value || 'ALL';
@@ -1472,6 +1697,7 @@ function renderAdminUsersTable() {
         <td>${u.classes?.name || '-'}</td>
         <td>${devHtml}</td>
         <td style="white-space:nowrap;">
+          ${(u.role === 'student' || u.role === 'cr') ? `<button type="button" onclick="openAdminStudentProfileById('${u.id}')" class="btn btn-primary" style="padding:5px 10px;margin-right:4px;">View</button>` : ''}
           <button type="button" onclick="openEditUserById('${u.id}')" class="btn btn-ghost" style="padding:5px 10px;">Edit</button>
           ${!u.is_super_admin ? `<button type="button" onclick="deleteAdminEntity('users','${u.id}')" class="btn btn-danger" style="padding:5px 10px;">Delete</button>` : ''}
         </td>

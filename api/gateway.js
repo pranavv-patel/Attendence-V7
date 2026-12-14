@@ -1611,6 +1611,72 @@ ${arr.join(', ')}`;
       });
     }
 
+    // Admin Student 360 Profile (single-student lightweight fetch)
+    if (action === 'admin_student_profile') {
+      const admin = await requireAdminPerm(req, res, 'view_reports');
+      if (!admin) return;
+      const studentId = cleanNullableText(body.student_id);
+      if (!studentId) return res.status(400).json({ ok: false, error: 'Missing student_id.' });
+
+      const stuRows = await sbFetch(`users?id=eq.${studentId}&role=in.(student,cr)&select=id,role,full_name,enrollment_no,roll_no,email,contact_no,class_id,device_fp,is_active,classes(id,name,code)`);
+      const student = stuRows?.[0];
+      if (!student) return res.status(404).json({ ok: false, error: 'Student not found.' });
+
+      const [subjects, allSessions, stuRecords, allAsgns, stuSubs, semesters] = await Promise.all([
+        sbFetch('subjects?select=id,name,code'),
+        sbFetch('attendance_sessions?order=session_date.desc,created_at.desc&select=id,session_code,class_id,class_ids,subject_id,session_date,session_type'),
+        sbFetch(`attendance_records?student_id=eq.${studentId}&select=session_id,status,marked_via,marked_at`),
+        sbFetch('assignments?order=due_date.asc.nullslast,created_at.desc&select=id,title,class_id,class_ids,subject_id,due_date,created_at'),
+        sbFetch(`assignment_submissions?student_id=eq.${studentId}&select=assignment_id,submitted,remarks,updated_at`),
+        student.class_id
+          ? sbFetch(`class_semesters?class_id=eq.${student.class_id}&order=is_active.desc,start_date.desc&select=*`).catch(() => [])
+          : Promise.resolve([])
+      ]);
+
+      const subMap = Object.fromEntries((subjects || []).map(s => [s.id, s]));
+      const recMap = Object.fromEntries((stuRecords || []).map(r => [r.session_id, r]));
+      const asgnSubMap = Object.fromEntries((stuSubs || []).map(x => [x.assignment_id, x]));
+
+      const mySessions = student.class_id
+        ? (allSessions || [])
+            .filter(s => normalizeClassIds(s.class_id, s.class_ids).includes(student.class_id))
+            .map(s => ({
+              id: s.id,
+              session_code: s.session_code,
+              session_date: s.session_date,
+              subject_id: s.subject_id,
+              subject_name: subMap[s.subject_id]?.name || 'Subject',
+              subject_code: subMap[s.subject_id]?.code || '',
+              status: recMap[s.id]?.status || 'A',
+              marked_via: recMap[s.id]?.marked_via || '-'
+            }))
+        : [];
+
+      const myAssignments = student.class_id
+        ? (allAsgns || [])
+            .filter(a => normalizeClassIds(a.class_id, a.class_ids).includes(student.class_id))
+            .map(a => ({
+              id: a.id,
+              title: a.title,
+              subject_id: a.subject_id,
+              subject_name: subMap[a.subject_id]?.name || 'Subject',
+              subject_code: subMap[a.subject_id]?.code || '',
+              due_date: a.due_date || null,
+              submitted: Boolean(asgnSubMap[a.id]?.submitted),
+              remarks: asgnSubMap[a.id]?.remarks || ''
+            }))
+        : [];
+
+      return res.json({
+        ok: true,
+        student,
+        semesters: semesters || [],
+        sessions: mySessions,
+        assignments: myAssignments,
+        today_date: getISTClock().dateStr
+      });
+    }
+
     if (action === 'admin_tab_users') {
       const admin = await requireAdminPerm(req, res, null);
       if (!admin) return;

@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v9",
-  "version": "9.3.0",
-  "description": "SmartQR Attendance v9.3 - 3-Option End Session Modal, Student My Assignments Tab (Click-to-Load), Material & Submission Links + Long Passage, and Refined Minimalist UI",
+  "version": "9.4.0",
+  "description": "SmartQR Attendance v9.4 - Admin Student 360 Profile (Subject-Wise, Date-Wise, Assignments, Semester Filter, Print/PDF & CSV Export)",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"
