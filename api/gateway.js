@@ -415,29 +415,32 @@ module.exports = async (req, res) => {
         const deviceOwner = otherOwners?.[0] || null;
 
         if (u.device_fp && u.device_fp !== deviceFp) {
-          // Case A (or Case B if attempted from another student's bound device)
+          // Case A (unrecognized device) or Case B (shared student device)
           const alertType = deviceOwner ? 'CASE_B' : 'CASE_A';
           await upsertLoginAlert({ alertType, targetUser: u, deviceOwner, deviceFp });
           await logAudit('LOGIN_BLOCKED_' + alertType, u.id, `Blocked login for ${u.full_name} (${u.roll_no || u.enrollment_no || '-'}) from ${deviceOwner ? deviceOwner.full_name + "'s device" : 'unrecognized device'}`);
+          if (deviceOwner) {
+            // Silent block on student screen — alert pops up on Faculty screen instead
+            return res.status(403).json({
+              ok: false,
+              error: 'This device is already registered to another student. Login blocked.'
+            });
+          }
           return res.status(403).json({
             ok: false,
             error: 'DEVICE_MISMATCH',
             student_id: u.id,
-            message: deviceOwner
-              ? 'This device is already bound to another student. Unauthorized login attempt has been logged.'
-              : 'Your account is bound to another device. Submit a Device Change Request below if you switched phones.'
+            message: 'Your account is bound to another device. Submit a Device Change Request below if you switched phones.'
           });
         }
 
         if (!u.device_fp && deviceOwner) {
-          // Case B: Unbound student trying to log in from another student's bound device
+          // Case B: Unbound student trying to log in from another student's bound device (silent block on student screen)
           await upsertLoginAlert({ alertType: 'CASE_B', targetUser: u, deviceOwner, deviceFp });
           await logAudit('LOGIN_BLOCKED_CASE_B', u.id, `1-Device-1-Student block: ${deviceOwner.full_name}'s device tried logging into ${u.full_name}`);
           return res.status(403).json({
             ok: false,
-            error: 'DEVICE_MISMATCH',
-            student_id: u.id,
-            message: 'This device is already registered to another student account (1 device = 1 student). This attempt has been logged.'
+            error: 'This device is already registered to another student. Login blocked.'
           });
         }
 
@@ -575,6 +578,14 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       if (!sess) return;
       const alertId = cleanNullableText(body.alert_id);
       if (!alertId) return res.status(400).json({ ok: false, error: 'Missing alert_id.' });
+      if (body.mark_absent === true && cleanNullableText(body.session_id)) {
+        const sid = cleanNullableText(body.session_id);
+        const stuIds = Array.isArray(body.student_ids) ? body.student_ids.map(x => cleanNullableText(x)).filter(Boolean) : [];
+        if (stuIds.length) {
+          await sbFetch(`attendance_records?session_id=eq.${sid}&student_id=in.(${stuIds.join(',')})`, { method: 'DELETE' });
+          await logAudit('PROXY_ATTENDANCE_REVOKED', sess.id, `Revoked attendance for ${stuIds.length} student(s) in session ${sid} due to shared-device alert`);
+        }
+      }
       await sbFetch(`login_alerts?id=eq.${alertId}`, { method: 'PATCH', body: JSON.stringify({ dismissed: true }) });
       return res.json({ ok: true });
     }
@@ -654,7 +665,7 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
         if (!liveSess) {
           return res.json({ ok: false, error: 'Lecture session is closed or invalid.' });
         }
-        const intervalSec = Math.max(5, Number(setRows?.[0]?.qr_interval_seconds) || 15);
+        const intervalSec = Math.max(5, Number(setRows?.[0]?.qr_interval_seconds) || 20);
         const nowBucket = Math.floor(Date.now() / (intervalSec * 1000));
         // Allow current bucket or previous bucket (grace window for network latency)
         if (Math.abs(nowBucket - reqBucket) <= 1) {
@@ -1099,12 +1110,15 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       if (!sess) return;
       const sessionId = cleanNullableText(body.session_id);
       if (!sessionId) return res.status(400).json({ ok: false, error: 'Missing session_id.' });
-      const [sRows, records] = await Promise.all([
+      const [sRows, records, sharedAlerts] = await Promise.all([
         sbFetch(`attendance_sessions?id=eq.${sessionId}&select=id,is_active,current_nonce,manual_headcount`),
-        sbFetch(`attendance_records?session_id=eq.${sessionId}&select=student_id,status,marked_via`)
+        sbFetch(`attendance_records?session_id=eq.${sessionId}&select=student_id,status,marked_via`),
+        sess.role === 'faculty'
+          ? sbFetch('login_alerts?alert_type=eq.CASE_B&dismissed=eq.false&order=last_attempt_at.desc&limit=5&select=*').catch(() => [])
+          : Promise.resolve([])
       ]);
       if (!sRows[0]) return res.status(404).json({ ok: false, error: 'Session not found.' });
-      return res.json({ ok: true, session: sRows[0], records: records || [] });
+      return res.json({ ok: true, session: sRows[0], records: records || [], shared_device_alerts: sharedAlerts || [] });
     }
 
     // Faculty Device Change Requests (on-demand refresh only)
@@ -1160,9 +1174,12 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       const cIds = normalizeClassIds(session.class_id, session.class_ids);
 
       const classFilter = cIds.length === 1 ? `class_id=eq.${cIds[0]}` : `class_id=in.(${cIds.join(',')})`;
-      const [students, records] = await Promise.all([
+      const [students, records, sharedAlerts] = await Promise.all([
         sbFetch(`users?role=in.(student,cr)&${classFilter}&is_active=eq.true&order=roll_no.asc,full_name.asc&select=id,role,enrollment_no,roll_no,full_name,class_id`),
-        sbFetch(`attendance_records?session_id=eq.${sessionId}&select=student_id,status,marked_via`)
+        sbFetch(`attendance_records?session_id=eq.${sessionId}&select=student_id,status,marked_via`),
+        sess.role === 'faculty'
+          ? sbFetch('login_alerts?alert_type=eq.CASE_B&dismissed=eq.false&order=last_attempt_at.desc&limit=5&select=*').catch(() => [])
+          : Promise.resolve([])
       ]);
 
       const recMap = Object.fromEntries((records || []).map(r => [r.student_id, r]));
@@ -1189,7 +1206,8 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
         },
         roster,
         qr_count: qrCount,
-        total_marked: totalMarked
+        total_marked: totalMarked,
+        shared_device_alerts: sharedAlerts || []
       });
     }
 

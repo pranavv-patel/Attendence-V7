@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v9",
-  "version": "9.5.0",
-  "description": "SmartQR Attendance v9.5 - Zero-API QR Rotation, Admin-Controlled Live Scan Feed & Idle Auto-Pause, On-Demand Manual Roster + Big End-Session Summary, and 4-Column Class-Wise Export",
+  "version": "9.7.0",
+  "description": "SmartQR Attendance v9.7 - Faculty-Side Shared Device Proxy Alert Popup with 1-Click Mark Both Absent (0 Extra Vercel Requests)",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"

@@ -323,10 +323,25 @@ async function logoutUser() {
 }
 
 // ================= STUDENT (3 OPTIONS) =================
+function openStudentSettingsModal() {
+  stopStudentCamera();
+  openModal('modal-stu-settings');
+  switchStudentTab('assignments');
+}
+
 function switchStudentTab(tab) {
-  if (tab !== 'scan') stopStudentCamera();
-  ['scan', 'password', 'assignments', 'device'].forEach(t => document.getElementById(`stu-tab-${t}`).classList.toggle('hidden', t !== tab));
-  document.querySelectorAll('[data-stu-tab]').forEach(b => b.classList.toggle('active', b.dataset.stuTab === tab));
+  if (tab === 'scan') {
+    closeModal('modal-stu-settings');
+    return;
+  }
+  stopStudentCamera();
+  ['password', 'assignments', 'device'].forEach(t => {
+    document.getElementById(`stu-tab-${t}`)?.classList.toggle('hidden', t !== tab);
+  });
+  document.querySelectorAll('[data-stu-tab]').forEach(b => {
+    const active = b.dataset.stuTab === tab;
+    b.className = active ? 'btn btn-primary' : 'btn btn-ghost';
+  });
   if (tab === 'device') document.getElementById('stu-tab-fp').textContent = getDeviceFp();
   if (tab === 'assignments' && !LOADED_TABS.stuAsgn) loadStudentAssignments(false);
 }
@@ -487,45 +502,96 @@ async function toggleStudentCamera() {
   } catch (err) { stopStudentCamera(); statusEl.textContent = 'Camera denied.'; toast('Camera error: ' + err.message, true); }
 }
 
+function setStuAttPopupState(state, title, subtitle) {
+  if (STU_ATT_OK_TIMER) { clearInterval(STU_ATT_OK_TIMER); STU_ATT_OK_TIMER = null; }
+  const icon = document.getElementById('stu-att-icon');
+  const titleEl = document.getElementById('stu-att-ok-title');
+  const subEl = document.getElementById('stu-att-ok-sub');
+  const timerWrap = document.getElementById('stu-att-ok-timer-wrap');
+  const btn = document.getElementById('stu-att-ok-btn');
+
+  titleEl.textContent = title;
+  subEl.textContent = subtitle;
+  openModal('modal-stu-att-ok');
+
+  if (state === 'loading') {
+    icon.style.borderColor = 'var(--accent)';
+    icon.style.background = 'rgba(56,189,248,0.14)';
+    icon.style.color = 'var(--accent)';
+    icon.innerHTML = '<span class="spin-inline" style="width:32px;height:32px;border-width:3px;margin:0;"></span>';
+    titleEl.style.color = 'var(--accent)';
+    timerWrap.classList.add('hidden');
+    btn.classList.add('hidden');
+  } else if (state === 'success') {
+    icon.style.borderColor = 'var(--green)';
+    icon.style.background = 'rgba(34,197,94,0.16)';
+    icon.style.color = 'var(--green)';
+    icon.textContent = '✓';
+    titleEl.style.color = 'var(--green)';
+    timerWrap.classList.remove('hidden');
+    btn.className = 'btn btn-green btn-full';
+    btn.textContent = 'Done';
+    btn.classList.remove('hidden');
+    let sec = 15;
+    document.getElementById('stu-att-ok-sec').textContent = String(sec);
+    STU_ATT_OK_TIMER = setInterval(() => {
+      sec--;
+      if (sec <= 0) closeStuAttOkModal();
+      else document.getElementById('stu-att-ok-sec').textContent = String(sec);
+    }, 1000);
+  } else {
+    icon.style.borderColor = 'var(--red)';
+    icon.style.background = 'rgba(239,68,68,0.14)';
+    icon.style.color = 'var(--red)';
+    icon.textContent = '✕';
+    titleEl.style.color = 'var(--red)';
+    timerWrap.classList.add('hidden');
+    btn.className = 'btn btn-danger btn-full';
+    btn.textContent = 'Close & Try Again';
+    btn.classList.remove('hidden');
+  }
+}
+
 async function submitStudentQr(rawText) {
   let payload;
   try { payload = JSON.parse(rawText); } catch { return toast('Invalid QR code.', true); }
 
   const requestGpsAndSend = () => {
     if (!navigator.geolocation) {
-      document.getElementById('stu-scan-status').textContent = 'GPS not supported on this browser.';
-      return toast('Location permission is required for this lecture.', true);
+      setStuAttPopupState('error', 'Location Unavailable', 'GPS is not supported on this browser.');
+      return;
     }
-    document.getElementById('stu-scan-status').innerHTML = '<span class="spin-inline"></span>Requesting location permission...';
+    setStuAttPopupState('loading', 'Requesting Location...', 'Please allow GPS access to verify your classroom proximity.');
     navigator.geolocation.getCurrentPosition(
       p => send(p.coords.latitude, p.coords.longitude, true),
       () => {
-        document.getElementById('stu-scan-status').textContent = 'Location permission denied. Enable GPS and scan again.';
-        toast('Location permission is required for this lecture.', true);
+        setStuAttPopupState('error', 'Location Permission Denied', 'Please enable GPS/Location permission and scan the QR again.');
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   };
 
   const send = async (lat = null, lng = null, triedGps = false) => {
+    setStuAttPopupState('loading', 'Marking Attendance...', 'Verifying your QR code and device securely.');
     const res = await api('submit_qr', { session_id: payload.s || payload.sid, nonce: payload.n, device_fp: getDeviceFp(), lat, lng });
     if (!res.ok) {
       if (res.error === 'GPS_REQUIRED' && !triedGps) {
         return requestGpsAndSend();
       }
       if (res.error === 'DEVICE_MISMATCH') {
-        document.getElementById('stu-scan-status').textContent = 'Device mismatch — submit a change request.';
+        closeStuAttOkModal();
         document.getElementById('stu-mismatch-text').textContent = res.message || 'Unrecognized device. Submit a Device Change Request.';
         document.getElementById('stu-mismatch-fp').textContent = getDeviceFp();
         document.getElementById('stu-mismatch-reason').value = '';
         openModal('modal-stu-dev-mismatch');
         return;
       }
-      document.getElementById('stu-scan-status').textContent = res.message || res.error;
-      return toast(res.message || res.error, true);
+      setStuAttPopupState('error', 'Attendance Not Marked', res.message || res.error || 'Please try scanning again.');
+      return;
     }
     document.getElementById('stu-scan-status').textContent = 'Ready to scan';
-    showStuAttOkPopup();
+    const who = CURRENT_USER ? `${CURRENT_USER.full_name} (Roll: ${CURRENT_USER.roll_no || '-'})` : 'Your presence (P)';
+    setStuAttPopupState('success', 'Attendance Marked!', `${who} has been recorded as Present (P).`);
   };
 
   if (SETTINGS.geofence_enabled) {
@@ -538,18 +604,6 @@ async function submitStudentQr(rawText) {
 function closeStuAttOkModal() {
   if (STU_ATT_OK_TIMER) { clearInterval(STU_ATT_OK_TIMER); STU_ATT_OK_TIMER = null; }
   closeModal('modal-stu-att-ok');
-}
-
-function showStuAttOkPopup() {
-  closeStuAttOkModal();
-  let sec = 15;
-  document.getElementById('stu-att-ok-sec').textContent = String(sec);
-  openModal('modal-stu-att-ok');
-  STU_ATT_OK_TIMER = setInterval(() => {
-    sec--;
-    if (sec <= 0) { closeStuAttOkModal(); }
-    else { document.getElementById('stu-att-ok-sec').textContent = String(sec); }
-  }, 1000);
 }
 
 function validateStudentPasswordMatch() {
@@ -1015,6 +1069,55 @@ function renderLoginAlertsList(containerId, alerts) {
   }).join('') : '<p style="color:var(--text-mute);font-size:0.82rem;">No active unauthorized login alerts.</p>';
 }
 
+
+let CURRENT_SHARED_ALERT = null;
+const SHOWN_SHARED_ALERT_IDS = new Set();
+
+function maybeShowFacultySharedDevicePopup(alerts) {
+  if (CURRENT_USER?.role !== 'faculty' || !Array.isArray(alerts) || !alerts.length) return;
+  const modal = document.getElementById('modal-shared-device-block');
+  if (!modal || !modal.classList.contains('hidden')) return;
+  const next = alerts.find(a => a && a.id && !SHOWN_SHARED_ALERT_IDS.has(a.id));
+  if (!next) return;
+  CURRENT_SHARED_ALERT = next;
+  SHOWN_SHARED_ALERT_IDS.add(next.id);
+  const when = next.last_attempt_at ? new Date(next.last_attempt_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST' : '';
+  document.getElementById('sdb-meta').textContent = `Blocked ${next.attempt_count || 1} attempt(s)${when ? ' · ' + when : ''}. Two accounts attempted from the same device.`;
+  document.getElementById('sdb-owner').textContent = `${next.device_owner_name || 'Student'} (Roll: ${next.device_owner_roll || '-'})`;
+  document.getElementById('sdb-target').textContent = `${next.target_name || 'Student'} (Roll: ${next.target_roll || '-'})`;
+  const revokeBtn = document.getElementById('sdb-revoke-btn');
+  if (revokeBtn) revokeBtn.classList.toggle('hidden', !FAC_STATE.liveSession);
+  openModal('modal-shared-device-block');
+}
+
+async function handleFacultySharedAlert(markBothAbsent) {
+  const a = CURRENT_SHARED_ALERT;
+  closeModal('modal-shared-device-block');
+  CURRENT_SHARED_ALERT = null;
+  if (!a) return;
+  const stuIds = [a.target_student_id, a.device_owner_id].filter(Boolean);
+  const sid = FAC_STATE.liveSession?.id || null;
+  const r = await api('dismiss_login_alert', {
+    alert_id: a.id,
+    mark_absent: Boolean(markBothAbsent && sid),
+    session_id: sid,
+    student_ids: stuIds
+  });
+  if (!r.ok) return toast(r.error, true);
+  if (markBothAbsent && sid) {
+    for (const st of FAC_STATE.roster || []) {
+      if (stuIds.includes(st.id)) { st.status = 'A'; st.marked_via = null; }
+    }
+    LAST_FAC_ROSTER_SIG = FAC_STATE.roster.map(x => `${x.id}:${x.status}:${x.marked_via || ''}`).join('|');
+    document.getElementById('fac-scan-count').textContent = FAC_STATE.roster.filter(x => x.status === 'P' || x.status === 'OD').length;
+    renderGroupedRollPills('fac-roll-pills', FAC_STATE.roster);
+    renderLiveRoster();
+    toast('Marked both students Absent & dismissed alert.');
+  } else {
+    toast('Shared-device alert dismissed.');
+  }
+}
+
 async function loadFacultyLoginAlerts() {
   document.getElementById('fac-alerts-list').innerHTML = loadingHtml('Loading login alerts...');
   const res = await api('faculty_login_alerts');
@@ -1086,7 +1189,7 @@ async function loadFacultyMatrix(force = false) {
 }
 
 // ================= LIVE SESSION MONITOR =================
-function renderQrElement(containerId, sessionId, nonce, size = 196) {
+function renderQrElement(containerId, sessionId, nonce, size = 340) {
   const box = document.getElementById(containerId);
   if (!box) return;
   box.innerHTML = '';
@@ -1096,13 +1199,13 @@ function renderQrElement(containerId, sessionId, nonce, size = 196) {
 async function renderCurrentZeroApiQr(mode) {
   const s = mode === 'cr' ? CR_STATE.liveSession : FAC_STATE.liveSession;
   if (!s) return;
-  const intervalSec = Math.max(5, Number(SETTINGS.qr_interval_seconds) || 15);
+  const intervalSec = Math.max(5, Number(SETTINGS.qr_interval_seconds) || 20);
   const token = await computeZeroApiQrToken(s.current_nonce, intervalSec);
   if (LAST_RENDERED_NONCE === `${s.id}:${token}`) return;
   LAST_RENDERED_NONCE = `${s.id}:${token}`;
   renderQrElement(mode === 'cr' ? 'cr-qr-box' : 'fac-qr-box', s.id, token);
   if (!document.getElementById('modal-projector').classList.contains('hidden')) {
-    renderQrElement('proj-qr-box', s.id, token, 300);
+    renderQrElement('proj-qr-box', s.id, token, 460);
   }
 }
 
@@ -1112,7 +1215,7 @@ function applyFacultyLiveFeedLayout() {
   const grid = document.getElementById('fac-session-grid');
   const manPanel = document.getElementById('fac-manual-panel');
   if (feedBox) feedBox.classList.toggle('hidden', !liveFeedOn);
-  if (grid) grid.style.gridTemplateColumns = liveFeedOn ? '' : 'minmax(300px, 420px)';
+  if (grid) grid.style.gridTemplateColumns = liveFeedOn ? '' : 'minmax(320px, 560px)';
   if (grid) grid.style.justifyContent = liveFeedOn ? '' : 'center';
   if (manPanel) manPanel.classList.toggle('hidden', !liveFeedOn);
 }
@@ -1194,6 +1297,7 @@ async function pollSessionScansOnly(sessionId, mode) {
     }
     const hcInp = document.getElementById('fac-headcount-input');
     updateHeadcountUI('fac', qrCount, hcInp ? hcInp.value : res.session.manual_headcount);
+    if (res.shared_device_alerts?.length) maybeShowFacultySharedDevicePopup(res.shared_device_alerts);
   }
 }
 
@@ -1255,6 +1359,7 @@ async function refreshSessionMonitorData(sessionId, mode) {
     const hcInp = document.getElementById('fac-headcount-input');
     if (hcInp && document.activeElement !== hcInp && s.manual_headcount != null) hcInp.value = s.manual_headcount;
     updateHeadcountUI('fac', qrCount, hcInp ? hcInp.value : s.manual_headcount);
+    if (res.shared_device_alerts?.length) maybeShowFacultySharedDevicePopup(res.shared_device_alerts);
   }
 }
 
@@ -2456,7 +2561,7 @@ function fillCurrentGps(latId, lngId) {
 }
 
 function populateAdminPerformanceForm() {
-  const qSec = SETTINGS.qr_interval_seconds || 15;
+  const qSec = SETTINGS.qr_interval_seconds || 20;
   const pSec = SETTINGS.poll_interval_seconds || 4;
   document.getElementById('perf-qr-timer').value = qSec;
   document.getElementById('perf-qr-val').textContent = qSec + 's';

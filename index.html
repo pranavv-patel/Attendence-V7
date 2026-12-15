@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v9.5</title>
+<title>SmartQR Attendance v9.7</title>
 <link rel="icon" type="image/png" href="assets/logo.png">
 <link rel="apple-touch-icon" href="assets/logo.png">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -234,7 +234,8 @@
 
   .session-grid { display: grid; grid-template-columns: 330px 1fr; gap: 18px; margin-bottom: 18px; }
   .qr-card { background: var(--bg-2); border: 1px solid var(--border); border-radius: 14px; padding: 20px; text-align: center; }
-  .qr-canvas { background: #fff; border-radius: 12px; padding: 12px; margin: 12px auto; width: 220px; height: 220px; display: flex; align-items: center; justify-content: center; }
+  .qr-canvas { background: #fff; border-radius: 16px; padding: 16px; margin: 16px auto; width: min(360px, 78vw); height: min(360px, 78vw); display: flex; align-items: center; justify-content: center; box-shadow: 0 10px 30px rgba(0,0,0,0.18); }
+  .qr-canvas img, .qr-canvas canvas { width: 100% !important; height: 100% !important; object-fit: contain; }
   .roll-box {
     min-height: 150px; max-height: 240px; overflow-y: auto; padding: 12px;
     border-radius: 10px; background: var(--bg-3); border: 1px solid var(--border);
@@ -243,7 +244,7 @@
   .hc-box { margin-top: 14px; padding: 12px; border-radius: 10px; background: var(--bg-3); border: 1px solid var(--border); }
 
   .student-shell { display: flex; flex-direction: column; flex: 1; min-height: 100vh; }
-  .student-main { flex: 1; padding: 20px 16px 88px; max-width: 520px; width: 100%; margin: 0 auto; }
+  .student-main { flex: 1; padding: 20px 16px 32px; max-width: 520px; width: 100%; margin: 0 auto; }
   .camera-box {
     position: relative; aspect-ratio: 1; width: 100%; max-width: 380px; margin: 14px auto;
     background: #020617; border: 1px solid var(--border); border-radius: 18px; overflow: hidden;
@@ -383,6 +384,7 @@
         <div style="font-size:0.72rem;color:var(--text-mute);" id="stu-meta">--</div>
       </div>
       <div class="topbar-right">
+        <button type="button" class="btn btn-primary" onclick="openStudentSettingsModal()" style="padding:8px 12px;">Settings</button>
         <button type="button" class="btn btn-ghost" onclick="toggleTheme()" data-theme-btn>☀️ Light</button>
         <button type="button" class="btn btn-danger" onclick="logoutUser()">Logout</button>
       </div>
@@ -390,23 +392,36 @@
 
     <main class="student-main">
       <div id="stu-tab-scan">
-        <div class="panel" style="text-align:center;">
-          <h3 style="margin-bottom:4px;">Mark Attendance</h3>
-          <p style="font-size:0.78rem;color:var(--text-dim);margin-bottom:10px;">Tap Open Camera and scan the live classroom QR.</p>
-          <div class="camera-box">
+        <div class="panel" style="text-align:center;padding:24px 20px;">
+          <h3 style="margin-bottom:4px;font-size:1.1rem;">Mark Attendance</h3>
+          <p style="font-size:0.8rem;color:var(--text-dim);margin-bottom:14px;">Tap Open Camera and scan the live classroom QR.</p>
+          <div class="camera-box" style="max-width:420px;">
             <video id="stu-video" playsinline muted class="hidden"></video>
             <canvas id="stu-canvas" class="hidden"></canvas>
-            <div id="stu-cam-idle" style="padding:20px;color:var(--text-dim);font-size:0.82rem;">Camera is off</div>
+            <div id="stu-cam-idle" style="padding:20px;color:var(--text-dim);font-size:0.84rem;">Camera is off</div>
             <div id="stu-scan-overlay" class="hidden" style="position:absolute;inset:0;pointer-events:none;">
               <div class="scan-line"></div>
             </div>
           </div>
-          <button type="button" id="btn-stu-cam" onclick="toggleStudentCamera()" class="btn btn-primary btn-full">Open Camera</button>
-          <p id="stu-scan-status" style="margin-top:10px;font-size:0.78rem;color:var(--text-dim);">Ready to scan</p>
+          <button type="button" id="btn-stu-cam" onclick="toggleStudentCamera()" class="btn btn-primary btn-full" style="padding:14px;font-size:0.9rem;">Open Camera</button>
+          <p id="stu-scan-status" style="margin-top:12px;font-size:0.8rem;color:var(--text-dim);">Ready to scan</p>
         </div>
       </div>
+    </main>
 
-      <div id="stu-tab-password" class="hidden">
+    <!-- Student Settings Modal (Contains Assignments, Password & Device Req) -->
+    <div id="modal-stu-settings" class="modal-overlay hidden">
+      <div class="modal-card" style="max-width:560px;width:100%;">
+        <div class="modal-head">
+          <h3>Student Settings</h3>
+          <button type="button" class="btn btn-ghost" onclick="closeModal('modal-stu-settings')">✕</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:16px;">
+          <button type="button" data-stu-tab="assignments" onclick="switchStudentTab('assignments')" class="btn btn-primary" style="padding:9px 6px;font-size:0.76rem;">Assignments</button>
+          <button type="button" data-stu-tab="password" onclick="switchStudentTab('password')" class="btn btn-ghost" style="padding:9px 6px;font-size:0.76rem;">Password</button>
+          <button type="button" data-stu-tab="device" onclick="switchStudentTab('device')" class="btn btn-ghost" style="padding:9px 6px;font-size:0.76rem;">Device Req</button>
+        </div>
+        <div id="stu-tab-password" class="hidden">
         <div class="panel">
           <h3 style="margin-bottom:4px;">Change Password</h3>
           <p style="font-size:0.76rem;color:var(--text-dim);margin-bottom:14px;">Enter current password and new password twice.</p>
@@ -469,14 +484,8 @@
           <button type="button" onclick="submitStudentDeviceRequest()" class="btn btn-amber btn-full">Raise Device Change Request</button>
         </div>
       </div>
-    </main>
-
-    <nav class="bottom-nav">
-      <button type="button" data-stu-tab="scan" onclick="switchStudentTab('scan')" class="active">Scan QR</button>
-      <button type="button" data-stu-tab="password" onclick="switchStudentTab('password')">Password</button>
-      <button type="button" data-stu-tab="assignments" onclick="switchStudentTab('assignments')">Assignments</button>
-      <button type="button" data-stu-tab="device" onclick="switchStudentTab('device')">Device Req</button>
-    </nav>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -755,7 +764,7 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v9.5</small>
+          <small>Admin Console v9.7</small>
         </div>
       </div>
 
@@ -1126,8 +1135,8 @@
             </div>
             <div class="grid-2" style="margin-bottom:18px;align-items:center;">
               <div class="field" style="margin:0;">
-                <label>QR Code Refresh Timer (5–60s): <span id="perf-qr-val" class="mono" style="color:var(--green);">15s</span></label>
-                <input id="perf-qr-timer" type="range" min="5" max="60" step="5" value="15" oninput="document.getElementById('perf-qr-val').textContent=this.value+'s'" style="width:100%;margin-top:6px;accent-color:var(--accent);cursor:pointer;">
+                <label>QR Code Refresh Timer (5–60s): <span id="perf-qr-val" class="mono" style="color:var(--green);">20s</span></label>
+                <input id="perf-qr-timer" type="range" min="5" max="60" step="5" value="20" oninput="document.getElementById('perf-qr-val').textContent=this.value+'s'" style="width:100%;margin-top:6px;accent-color:var(--accent);cursor:pointer;">
                 <div style="font-size:0.72rem;color:var(--text-mute);margin-top:4px;">Lower = stricter anti-proxy · Higher = fewer server calls.</div>
               </div>
               <div class="field" style="margin:0;">
@@ -1278,13 +1287,13 @@
 
 <!-- ==================== MODALS ==================== -->
 <div id="modal-projector" class="modal-overlay hidden" style="background:#020617;">
-  <div style="text-align:center;color:#fff;max-width:520px;width:100%;">
+  <div style="text-align:center;color:#fff;max-width:720px;width:100%;">
     <div style="display:flex;justify-content:flex-end;margin-bottom:14px;">
       <button type="button" onclick="closeModal('modal-projector')" class="btn btn-danger">Exit Projector</button>
     </div>
     <h2 id="proj-title" style="font-size:1.5rem;font-weight:800;margin-bottom:6px;"></h2>
     <div id="proj-code" class="mono" style="color:var(--accent);margin-bottom:16px;"></div>
-    <div id="proj-qr-box" style="background:#fff;padding:18px;border-radius:20px;display:inline-block;"></div>
+    <div id="proj-qr-box" style="background:#fff;padding:22px;border-radius:24px;display:inline-block;width:min(500px,76vh,90vw);height:min(500px,76vh,90vw);"></div>
     <div id="proj-clock" class="mono" style="margin-top:16px;font-size:1.25rem;color:var(--green);">--:--:-- IST</div>
   </div>
 </div>
@@ -1495,14 +1504,33 @@
   </div>
 </div>
 
-<!-- Student 15-Second Attendance Marked Confirmation Popup -->
+<!-- Student Big Attendance Processing / Marked Popup -->
 <div id="modal-stu-att-ok" class="modal-overlay hidden">
-  <div class="modal-card" style="max-width:380px;text-align:center;">
-    <div style="width:64px;height:64px;margin:0 auto 14px;border-radius:50%;background:rgba(34,197,94,0.16);border:2px solid var(--green);display:flex;align-items:center;justify-content:center;font-size:1.8rem;color:var(--green);">✓</div>
-    <h3 style="color:var(--green);font-size:1.2rem;margin-bottom:6px;">Attendance Marked!</h3>
-    <p id="stu-att-ok-sub" style="font-size:0.82rem;color:var(--text-dim);margin-bottom:14px;">Your presence (P) has been recorded.</p>
-    <div style="font-size:0.76rem;color:var(--text-mute);margin-bottom:14px;">Closing automatically in <strong id="stu-att-ok-sec" class="mono" style="color:var(--accent);">15</strong>s</div>
-    <button type="button" onclick="closeStuAttOkModal()" class="btn btn-green btn-full">Done</button>
+  <div class="modal-card" style="max-width:540px;width:92vw;text-align:center;padding:34px 26px;">
+    <div id="stu-att-icon" style="width:82px;height:82px;margin:0 auto 18px;border-radius:50%;background:rgba(56,189,248,0.14);border:3px solid var(--accent);display:flex;align-items:center;justify-content:center;font-size:2.2rem;color:var(--accent);">
+      <span class="spin-inline" style="width:32px;height:32px;border-width:3px;margin:0;"></span>
+    </div>
+    <h3 id="stu-att-ok-title" style="color:var(--accent);font-size:1.45rem;margin-bottom:8px;">Processing Scan...</h3>
+    <p id="stu-att-ok-sub" style="font-size:0.92rem;color:var(--text-dim);margin-bottom:16px;line-height:1.5;">Please wait while we verify your attendance.</p>
+    <div id="stu-att-ok-timer-wrap" class="hidden" style="font-size:0.82rem;color:var(--text-mute);margin-bottom:16px;">Closing automatically in <strong id="stu-att-ok-sec" class="mono" style="color:var(--accent);">15</strong>s</div>
+    <button type="button" id="stu-att-ok-btn" onclick="closeStuAttOkModal()" class="btn btn-green btn-full hidden" style="padding:14px;font-size:0.92rem;">Done</button>
+  </div>
+</div>
+
+<!-- Faculty Shared Device Proxy Alert Popup (2 Accounts from Same Device) -->
+<div id="modal-shared-device-block" class="modal-overlay hidden">
+  <div class="modal-card" style="max-width:560px;width:92vw;text-align:center;padding:30px 26px;border:2px solid rgba(239,68,68,0.5);">
+    <div style="width:74px;height:74px;margin:0 auto 14px;border-radius:50%;background:rgba(239,68,68,0.14);border:2px solid var(--red);display:flex;align-items:center;justify-content:center;font-size:2rem;color:var(--red);font-weight:800;">!</div>
+    <h3 style="color:var(--red);font-size:1.35rem;margin-bottom:6px;">Shared Device Proxy Alert</h3>
+    <p id="sdb-meta" style="font-size:0.82rem;color:var(--text-dim);margin-bottom:16px;line-height:1.5;">A student attempted to log into a second account from a phone already registered to another student.</p>
+    <div style="text-align:left;padding:15px 16px;border-radius:12px;background:var(--bg-3);border:1px solid var(--border);margin-bottom:18px;display:flex;flex-direction:column;gap:10px;font-size:0.88rem;">
+      <div><span style="color:var(--text-mute);font-size:0.7rem;text-transform:uppercase;font-weight:700;display:block;">Registered Device Owner</span><strong id="sdb-owner" style="color:var(--amber);">--</strong></div>
+      <div style="border-top:1px solid var(--border-2);padding-top:10px;"><span style="color:var(--text-mute);font-size:0.7rem;text-transform:uppercase;font-weight:700;display:block;">Attempted Second Account</span><strong id="sdb-target" style="color:var(--red);">--</strong></div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <button type="button" id="sdb-revoke-btn" onclick="handleFacultySharedAlert(true)" class="btn btn-danger" style="padding:12px;">Mark Both Absent &amp; Dismiss</button>
+      <button type="button" onclick="handleFacultySharedAlert(false)" class="btn btn-ghost" style="padding:12px;">Dismiss Only</button>
+    </div>
   </div>
 </div>
 
@@ -1532,7 +1560,7 @@
 
 <!-- Faculty Big End Session Summary & Mail Modal (3 Choices) -->
 <div id="modal-end-sess-mail" class="modal-overlay hidden">
-  <div class="modal-card" style="max-width:680px;">
+  <div class="modal-card" style="max-width:1080px;width:94vw;padding:28px;">
     <div class="modal-head">
       <div>
         <h3>Session Attendance Summary</h3>
@@ -1552,7 +1580,7 @@
       <span style="font-size:0.72rem;font-weight:700;text-transform:uppercase;color:var(--accent);">Class-Wise Present &amp; OD Roll Numbers</span>
       <button type="button" onclick="copySessionRolls()" class="btn btn-ghost" style="padding:5px 10px;font-size:0.74rem;">Copy Rolls</button>
     </div>
-    <div id="es-class-summary" class="roll-box" style="max-height:220px;margin-bottom:16px;"></div>
+    <div id="es-class-summary" class="roll-box" style="min-height:220px;max-height:46vh;margin-bottom:20px;padding:16px;font-size:0.95rem;"></div>
 
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;">
       <button type="button" onclick="confirmEndSession('send_now')" class="btn btn-green">Send Mail Now &amp; End</button>
@@ -1638,6 +1666,6 @@
   </div>
 </div>
 
-<script src="js/app.js?v=9.5"></script>
+<script src="js/app.js?v=9.7"></script>
 </body>
 </html>

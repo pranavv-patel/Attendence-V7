@@ -946,3 +946,7 @@ BEGIN
   RETURN jsonb_build_object('ok', TRUE);
 END;
 $$;
+
+-- ================= v9.6 UPGRADES =================
+-- Extend default QR rotation interval to 20 seconds
+UPDATE system_settings SET qr_interval_seconds = 20 WHERE id = 1 AND qr_interval_seconds = 15;
