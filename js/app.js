@@ -159,19 +159,51 @@ function resetIdleAutoPauseTimer(mode) {
   }, mins * 60 * 1000);
 }
 
-async function openFacultyManualRoster() {
+let PENDING_MANUAL_TICKS = {};
+
+function updateManualCloseBtnLabel() {
+  const btn = document.getElementById('fac-manual-close-btn');
+  if (!btn) return;
+  const cnt = Object.keys(PENDING_MANUAL_TICKS).length;
+  btn.textContent = cnt > 0 ? `Save & Close Manual (${cnt})` : 'Close Manual';
+}
+
+async function flushPendingManualTicks() {
+  const entries = Object.entries(PENDING_MANUAL_TICKS);
+  if (!entries.length || !FAC_STATE.liveSession) return { ok: true, count: 0 };
+  const changes = entries.map(([student_id, status]) => ({ student_id, status }));
+  const r = await api('set_student_ticks_batch', { session_id: FAC_STATE.liveSession.id, changes });
+  if (!r.ok) return { ok: false, error: r.error || 'Failed to sync manual attendance.' };
+  PENDING_MANUAL_TICKS = {};
+  updateManualCloseBtnLabel();
+  return { ok: true, count: changes.length };
+}
+
+function openFacultyManualRoster() {
   if (!FAC_STATE.liveSession) return;
+  resetIdleAutoPauseTimer('fac');
   const panel = document.getElementById('fac-manual-panel');
   if (panel) {
     panel.classList.remove('hidden');
+    renderLiveRoster();
+    updateManualCloseBtnLabel();
     panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
-  await refreshFacultyManualRoster();
+}
+
+async function saveAndCloseFacultyManual() {
+  const res = await flushPendingManualTicks();
+  if (!res.ok) return toast(res.error, true);
+  const panel = document.getElementById('fac-manual-panel');
+  if (panel) panel.classList.add('hidden');
+  toast(res.count > 0 ? `Synced ${res.count} manual change(s) with DB!` : 'Manual roster closed.');
 }
 
 async function refreshFacultyManualRoster() {
   if (!FAC_STATE.liveSession) return;
   resetIdleAutoPauseTimer('fac');
+  const flushed = await flushPendingManualTicks();
+  if (!flushed.ok) return toast(flushed.error, true);
   await refreshSessionMonitorData(FAC_STATE.liveSession.id, 'fac');
   toast('Roster synced (QR + Manual).');
 }
@@ -1165,7 +1197,7 @@ function openProjectorMode() {
   document.getElementById('proj-title').textContent = `${s.subject_name} · ${s.class_label}`;
   document.getElementById('proj-code').textContent = s.session_code;
   openModal('modal-projector');
-  renderCurrentZeroApiQr(CURRENT_USER?.role === 'cr' ? 'cr' : 'fac');
+  renderCurrentZeroApiQr(CURRENT_USER?.role === 'cr' ? 'cr' : 'fac', true);
 }
 
 async function loadFacultyMatrix(force = false) {
@@ -1196,15 +1228,16 @@ function renderQrElement(containerId, sessionId, nonce, size = 340) {
   if (typeof QRCode === 'function') new QRCode(box, { text: JSON.stringify({ s: sessionId, n: nonce }), width: size, height: size });
 }
 
-async function renderCurrentZeroApiQr(mode) {
+async function renderCurrentZeroApiQr(mode, force = false) {
   const s = mode === 'cr' ? CR_STATE.liveSession : FAC_STATE.liveSession;
   if (!s) return;
   const intervalSec = Math.max(5, Number(SETTINGS.qr_interval_seconds) || 20);
   const token = await computeZeroApiQrToken(s.current_nonce, intervalSec);
-  if (LAST_RENDERED_NONCE === `${s.id}:${token}`) return;
+  const projOpen = !document.getElementById('modal-projector').classList.contains('hidden');
+  if (!force && LAST_RENDERED_NONCE === `${s.id}:${token}`) return;
   LAST_RENDERED_NONCE = `${s.id}:${token}`;
   renderQrElement(mode === 'cr' ? 'cr-qr-box' : 'fac-qr-box', s.id, token);
-  if (!document.getElementById('modal-projector').classList.contains('hidden')) {
+  if (projOpen) {
     renderQrElement('proj-qr-box', s.id, token, 460);
   }
 }
@@ -1226,6 +1259,8 @@ async function openSessionMonitor(sessionId, mode) {
   LAST_RENDERED_NONCE = '';
   LAST_FAC_ROSTER_SIG = '';
   LAST_CR_ROSTER_SIG = '';
+  PENDING_MANUAL_TICKS = {};
+  updateManualCloseBtnLabel();
   if (mode === 'fac') applyFacultyLiveFeedLayout();
   await refreshSessionMonitorData(sessionId, mode);
   await renderCurrentZeroApiQr(mode);
@@ -1265,11 +1300,17 @@ async function pollSessionScansOnly(sessionId, mode) {
   stateObj.liveSession.is_active = res.session.is_active;
   stateObj.liveSession.manual_headcount = res.session.manual_headcount;
 
-  const updatedRoster = (stateObj.roster || []).map(st => ({
-    ...st,
-    status: recMap[st.id]?.status || 'A',
-    marked_via: recMap[st.id]?.marked_via || null
-  }));
+  const updatedRoster = (stateObj.roster || []).map(st => {
+    if (mode === 'fac' && Object.prototype.hasOwnProperty.call(PENDING_MANUAL_TICKS, st.id)) {
+      const pSt = PENDING_MANUAL_TICKS[st.id];
+      return { ...st, status: pSt, marked_via: pSt === 'A' ? null : 'MANUAL' };
+    }
+    return {
+      ...st,
+      status: recMap[st.id]?.status || 'A',
+      marked_via: recMap[st.id]?.marked_via || null
+    };
+  });
   stateObj.roster = updatedRoster;
   const qrCount = updatedRoster.filter(r => r.status === 'P' && r.marked_via === 'QR').length;
   stateObj.qrCount = qrCount;
@@ -1428,24 +1469,20 @@ function renderLiveRoster() {
   document.getElementById('fac-manual-tbody').innerHTML = buildGroupedRosterRowsHtml(list, FAC_STATE.liveSession?.class_ids, 'onFacultyManualTick');
 }
 
-async function onFacultyManualTick(studentId, targetStatus, checked) {
+function onFacultyManualTick(studentId, targetStatus, checked) {
   if (!FAC_STATE.liveSession) return;
+  resetIdleAutoPauseTimer('fac');
   const nextStatus = checked ? targetStatus : 'A';
   const row = (FAC_STATE.roster || []).find(st => st.id === studentId);
-  const prevStatus = row ? row.status : 'A';
-  const prevVia = row ? row.marked_via : null;
   if (row) {
     row.status = nextStatus;
     row.marked_via = nextStatus === 'A' ? null : 'MANUAL';
+    PENDING_MANUAL_TICKS[studentId] = nextStatus;
+    updateManualCloseBtnLabel();
     LAST_FAC_ROSTER_SIG = FAC_STATE.roster.map(r => `${r.id}:${r.status}:${r.marked_via || ''}`).join('|');
     document.getElementById('fac-scan-count').textContent = FAC_STATE.roster.filter(r => r.status === 'P' || r.status === 'OD').length;
     renderGroupedRollPills('fac-roll-pills', FAC_STATE.roster);
     renderLiveRoster();
-  }
-  const r = await api('set_student_tick', { session_id: FAC_STATE.liveSession.id, student_id: studentId, status: nextStatus });
-  if (!r.ok) {
-    if (row) { row.status = prevStatus; row.marked_via = prevVia; renderGroupedRollPills('fac-roll-pills', FAC_STATE.roster); renderLiveRoster(); }
-    return toast(r.error, true);
   }
 }
 
@@ -1461,6 +1498,9 @@ function getEffectiveFacultyMailDelay() {
 
 async function promptEndFacultySession() {
   if (!FAC_STATE.liveSession) return;
+  // Flush any unsaved manual ticks first (works whether Manual is still open or closed, in BOTH Live Box ON & OFF modes)
+  const flushed = await flushPendingManualTicks();
+  if (!flushed.ok) return toast(flushed.error, true);
   // 1 final fetch so both QR scans and Manual ticks are 100% up-to-date in the summary
   await refreshSessionMonitorData(FAC_STATE.liveSession.id, 'fac');
   const s = FAC_STATE.liveSession;

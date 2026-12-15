@@ -1240,6 +1240,59 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       return res.json({ ok: true });
     }
 
+    // Batch Manual P / OD / A ticks (1 single request to save all manual changes & merge safely with QR scans)
+    if (action === 'set_student_ticks_batch') {
+      const sess = requireRole(req, res, ['faculty', 'admin']);
+      if (!sess) return;
+
+      const sessionId = cleanNullableText(body.session_id);
+      const changes = Array.isArray(body.changes) ? body.changes : [];
+      if (!sessionId) return res.status(400).json({ ok: false, error: 'Missing session_id.' });
+      if (!changes.length) return res.json({ ok: true, updated: 0 });
+
+      if (sess.role === 'faculty') {
+        const uRows = await sbFetch(`users?id=eq.${sess.id}&select=faculty_permissions`);
+        const fp = uRows[0]?.faculty_permissions || {};
+        if (fp.can_edit_attendance === false) {
+          return res.status(403).json({ ok: false, error: 'Manual attendance editing is disabled for your account.' });
+        }
+        const hasOd = changes.some(c => c && c.status === 'OD');
+        if (hasOd && fp.can_mark_od === false) {
+          return res.status(403).json({ ok: false, error: 'Marking On-Duty (OD) is disabled for your account.' });
+        }
+      }
+
+      const toUpsert = [];
+      const toDeleteIds = [];
+      for (const item of changes) {
+        const stuId = cleanNullableText(item?.student_id);
+        const st = String(item?.status || '').toUpperCase();
+        if (!stuId) continue;
+        if (st === 'P' || st === 'OD') {
+          toUpsert.push({ session_id: sessionId, student_id: stuId, status: st, marked_via: 'MANUAL' });
+        } else if (st === 'A') {
+          toDeleteIds.push(stuId);
+        }
+      }
+
+      const ops = [];
+      if (toUpsert.length) {
+        ops.push(sbFetch('attendance_records?on_conflict=session_id,student_id', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates,return=minimal',
+          body: JSON.stringify(toUpsert)
+        }));
+      }
+      if (toDeleteIds.length) {
+        ops.push(sbFetch(`attendance_records?session_id=eq.${sessionId}&student_id=in.(${toDeleteIds.join(',')})`, {
+          method: 'DELETE',
+          prefer: 'return=minimal'
+        }));
+      }
+      await Promise.all(ops);
+      return res.json({ ok: true, updated: toUpsert.length + toDeleteIds.length });
+    }
+
     if (action === 'close_session') {
       const sess = requireRole(req, res, ['cr', 'faculty', 'admin']);
       if (!sess) return;

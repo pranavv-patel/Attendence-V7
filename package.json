@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v9",
-  "version": "9.7.0",
-  "description": "SmartQR Attendance v9.7 - Faculty-Side Shared Device Proxy Alert Popup with 1-Click Mark Both Absent (0 Extra Vercel Requests)",
+  "version": "9.8.0",
+  "description": "SmartQR Attendance v9.8 - Instant Projector Mode Fix, Zero-Request Manual Open, Batch Save & Close Manual, and Auto-Sync on End Session",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"
