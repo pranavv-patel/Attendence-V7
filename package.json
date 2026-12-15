@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v9",
-  "version": "9.4.0",
-  "description": "SmartQR Attendance v9.4 - Admin Student 360 Profile (Subject-Wise, Date-Wise, Assignments, Semester Filter, Print/PDF & CSV Export)",
+  "version": "9.5.0",
+  "description": "SmartQR Attendance v9.5 - Zero-API QR Rotation, Admin-Controlled Live Scan Feed & Idle Auto-Pause, On-Demand Manual Roster + Big End-Session Summary, and 4-Column Class-Wise Export",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"

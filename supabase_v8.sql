@@ -875,3 +875,74 @@ WHERE semester_id IS NOT NULL AND (semester_ids IS NULL OR cardinality(semester_
 ALTER TABLE assignments
   ADD COLUMN IF NOT EXISTS assignment_link TEXT DEFAULT '',
   ADD COLUMN IF NOT EXISTS submission_link TEXT DEFAULT '';
+
+-- ================= v9.5 UPGRADES =================
+-- Ultra-Low Vercel Usage Controls: Live Scan Feed Switch (OFF by default) & Idle Auto-Pause Timer
+ALTER TABLE system_settings
+  ADD COLUMN IF NOT EXISTS live_scan_feed_enabled BOOLEAN DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS idle_auto_pause_minutes INT DEFAULT 15;
+
+CREATE OR REPLACE FUNCTION rpc_update_settings_v8(p_patch JSONB)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE
+  v_new_pass TEXT := NULLIF(TRIM(COALESCE(p_patch->>'smtp_app_password', '')), '');
+  v_clear_smtp BOOLEAN := COALESCE((p_patch->>'clear_smtp')::BOOLEAN, FALSE);
+  v_new_otp_pass TEXT := NULLIF(TRIM(COALESCE(p_patch->>'otp_smtp_app_password', '')), '');
+  v_clear_otp_smtp BOOLEAN := COALESCE((p_patch->>'clear_otp_smtp')::BOOLEAN, FALSE);
+BEGIN
+  UPDATE system_settings SET
+    app_title = COALESCE(NULLIF(TRIM(p_patch->>'app_title'), ''), app_title),
+    college_name = COALESCE(NULLIF(TRIM(p_patch->>'college_name'), ''), college_name),
+    login_subtitle = COALESCE(NULLIF(TRIM(p_patch->>'login_subtitle'), ''), login_subtitle),
+    logo_url = COALESCE(NULLIF(TRIM(p_patch->>'logo_url'), ''), logo_url),
+    primary_color = COALESCE(NULLIF(TRIM(p_patch->>'primary_color'), ''), primary_color),
+    privacy_policy_url = CASE
+      WHEN p_patch ? 'privacy_policy_url' THEN TRIM(COALESCE(p_patch->>'privacy_policy_url', ''))
+      ELSE privacy_policy_url
+    END,
+    default_theme = CASE
+      WHEN LOWER(TRIM(COALESCE(p_patch->>'default_theme', ''))) IN ('dark', 'light')
+      THEN LOWER(TRIM(p_patch->>'default_theme'))
+      ELSE default_theme
+    END,
+    qr_interval_seconds = COALESCE((p_patch->>'qr_interval_seconds')::INT, qr_interval_seconds),
+    poll_interval_seconds = COALESCE((p_patch->>'poll_interval_seconds')::INT, poll_interval_seconds),
+    live_scan_feed_enabled = COALESCE((p_patch->>'live_scan_feed_enabled')::BOOLEAN, live_scan_feed_enabled),
+    idle_auto_pause_minutes = COALESCE((p_patch->>'idle_auto_pause_minutes')::INT, idle_auto_pause_minutes),
+    max_merge_classes = COALESCE((p_patch->>'max_merge_classes')::INT, max_merge_classes),
+    auto_email_enabled = COALESCE((p_patch->>'auto_email_enabled')::BOOLEAN, auto_email_enabled),
+    auto_email_delay_minutes = COALESCE((p_patch->>'auto_email_delay_minutes')::INT, auto_email_delay_minutes),
+    otp_mailer_enabled = COALESCE((p_patch->>'otp_mailer_enabled')::BOOLEAN, otp_mailer_enabled),
+    session_timeout_minutes = COALESCE((p_patch->>'session_timeout_minutes')::INT, session_timeout_minutes),
+    enforce_lecture_time = COALESCE((p_patch->>'enforce_lecture_time')::BOOLEAN, enforce_lecture_time),
+    allow_extra_lectures = COALESCE((p_patch->>'allow_extra_lectures')::BOOLEAN, allow_extra_lectures),
+    geofence_enabled = COALESCE((p_patch->>'geofence_enabled')::BOOLEAN, geofence_enabled),
+    campus_lat = COALESCE((p_patch->>'campus_lat')::DOUBLE PRECISION, campus_lat),
+    campus_lng = COALESCE((p_patch->>'campus_lng')::DOUBLE PRECISION, campus_lng),
+    geofence_radius_meters = COALESCE((p_patch->>'geofence_radius_meters')::INT, geofence_radius_meters),
+    smtp_email = CASE
+      WHEN v_clear_smtp THEN ''
+      WHEN p_patch ? 'smtp_email' THEN TRIM(COALESCE(p_patch->>'smtp_email', ''))
+      ELSE smtp_email
+    END,
+    smtp_app_password = CASE
+      WHEN v_clear_smtp THEN ''
+      WHEN v_new_pass IS NOT NULL THEN REPLACE(v_new_pass, ' ', '')
+      ELSE smtp_app_password
+    END,
+    otp_smtp_email = CASE
+      WHEN v_clear_otp_smtp THEN ''
+      WHEN p_patch ? 'otp_smtp_email' THEN TRIM(COALESCE(p_patch->>'otp_smtp_email', ''))
+      ELSE otp_smtp_email
+    END,
+    otp_smtp_app_password = CASE
+      WHEN v_clear_otp_smtp THEN ''
+      WHEN v_new_otp_pass IS NOT NULL THEN REPLACE(v_new_otp_pass, ' ', '')
+      ELSE otp_smtp_app_password
+    END,
+    updated_at = NOW()
+  WHERE id = 1;
+
+  RETURN jsonb_build_object('ok', TRUE);
+END;
+$$;

@@ -637,14 +637,41 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       return res.json({ ok: true, message: 'Device change request submitted for review!' });
     }
 
-    // Student / CR QR submission
+    // Student / CR QR submission (supports Zero-API TOTP QR rotation + legacy static nonce)
     if (action === 'submit_qr') {
       const sess = requireRole(req, res, ['student', 'cr']);
       if (!sess) return;
+      let resolvedNonce = String(body.nonce || '').trim();
+      if (resolvedNonce.startsWith('Z1:')) {
+        const parts = resolvedNonce.split(':');
+        const reqBucket = Number(parts[1]);
+        const reqToken = parts[2] || '';
+        const [sRows, setRows] = await Promise.all([
+          sbFetch(`attendance_sessions?id=eq.${body.session_id}&is_active=eq.true&select=id,current_nonce`),
+          sbFetch('system_settings?id=eq.1&select=qr_interval_seconds')
+        ]);
+        const liveSess = sRows?.[0];
+        if (!liveSess) {
+          return res.json({ ok: false, error: 'Lecture session is closed or invalid.' });
+        }
+        const intervalSec = Math.max(5, Number(setRows?.[0]?.qr_interval_seconds) || 15);
+        const nowBucket = Math.floor(Date.now() / (intervalSec * 1000));
+        // Allow current bucket or previous bucket (grace window for network latency)
+        if (Math.abs(nowBucket - reqBucket) <= 1) {
+          const expected = crypto.createHash('sha256').update(`${liveSess.current_nonce}:${reqBucket}`).digest('hex').slice(0, 12);
+          if (reqToken === expected) {
+            resolvedNonce = liveSess.current_nonce;
+          } else {
+            return res.json({ ok: false, error: 'QR Code expired. Scan the live screen QR.' });
+          }
+        } else {
+          return res.json({ ok: false, error: 'QR Code expired. Scan the live screen QR.' });
+        }
+      }
       const r = await sbRpc('rpc_submit_qr_v8', {
         p_session_id: body.session_id,
         p_student_id: sess.id,
-        p_nonce: body.nonce,
+        p_nonce: resolvedNonce,
         p_device_fp: body.device_fp,
         p_lat: body.lat ?? null,
         p_lng: body.lng ?? null

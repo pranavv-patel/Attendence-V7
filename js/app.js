@@ -129,10 +129,58 @@ async function submitModalPasswordChange() {
   toast('Password updated!');
 }
 
+
+let IDLE_PAUSE_TIMER = null;
+async function computeZeroApiQrToken(seed, intervalSec) {
+  const bucket = Math.floor(Date.now() / (Math.max(5, Number(intervalSec) || 15) * 1000));
+  if (window.crypto?.subtle) {
+    const data = new TextEncoder().encode(`${seed}:${bucket}`);
+    const buf = await window.crypto.subtle.digest('SHA-256', data);
+    const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+    return `Z1:${bucket}:${hex.slice(0, 12)}`;
+  }
+  return seed;
+}
+
+function resetIdleAutoPauseTimer(mode) {
+  if (IDLE_PAUSE_TIMER) { clearTimeout(IDLE_PAUSE_TIMER); IDLE_PAUSE_TIMER = null; }
+  const mins = Math.max(5, Number(SETTINGS.idle_auto_pause_minutes) || 15);
+  IDLE_PAUSE_TIMER = setTimeout(() => {
+    if (!QR_PAUSED) {
+      QR_PAUSED = true;
+      if (ROSTER_POLL_TIMER) { clearInterval(ROSTER_POLL_TIMER); ROSTER_POLL_TIMER = null; }
+  if (IDLE_PAUSE_TIMER) { clearTimeout(IDLE_PAUSE_TIMER); IDLE_PAUSE_TIMER = null; }
+      const btn = document.getElementById('fac-pause-btn');
+      const pill = document.getElementById('fac-live-pill');
+      if (btn) btn.textContent = 'Resume QR';
+      if (pill) { pill.textContent = 'IDLE PAUSED'; pill.className = 'pill amber'; }
+      toast(`Auto-paused after ${mins} min idle to save server usage.`);
+    }
+  }, mins * 60 * 1000);
+}
+
+async function openFacultyManualRoster() {
+  if (!FAC_STATE.liveSession) return;
+  const panel = document.getElementById('fac-manual-panel');
+  if (panel) {
+    panel.classList.remove('hidden');
+    panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  await refreshFacultyManualRoster();
+}
+
+async function refreshFacultyManualRoster() {
+  if (!FAC_STATE.liveSession) return;
+  resetIdleAutoPauseTimer('fac');
+  await refreshSessionMonitorData(FAC_STATE.liveSession.id, 'fac');
+  toast('Roster synced (QR + Manual).');
+}
+
 function clearSessionLoops() {
   if (QR_ROTATE_TIMER) { clearInterval(QR_ROTATE_TIMER); QR_ROTATE_TIMER = null; }
   if (CLOCK_TIMER) { clearInterval(CLOCK_TIMER); CLOCK_TIMER = null; }
   if (ROSTER_POLL_TIMER) { clearInterval(ROSTER_POLL_TIMER); ROSTER_POLL_TIMER = null; }
+  if (IDLE_PAUSE_TIMER) { clearTimeout(IDLE_PAUSE_TIMER); IDLE_PAUSE_TIMER = null; }
 }
 
 function resetLazyFlags() { Object.keys(LOADED_TABS).forEach(k => { LOADED_TABS[k] = false; }); }
@@ -1013,8 +1061,8 @@ function openProjectorMode() {
   if (!s) return;
   document.getElementById('proj-title').textContent = `${s.subject_name} · ${s.class_label}`;
   document.getElementById('proj-code').textContent = s.session_code;
-  renderQrElement('proj-qr-box', s.id, s.current_nonce, 300);
   openModal('modal-projector');
+  renderCurrentZeroApiQr(CURRENT_USER?.role === 'cr' ? 'cr' : 'fac');
 }
 
 async function loadFacultyMatrix(force = false) {
@@ -1045,13 +1093,41 @@ function renderQrElement(containerId, sessionId, nonce, size = 196) {
   if (typeof QRCode === 'function') new QRCode(box, { text: JSON.stringify({ s: sessionId, n: nonce }), width: size, height: size });
 }
 
+async function renderCurrentZeroApiQr(mode) {
+  const s = mode === 'cr' ? CR_STATE.liveSession : FAC_STATE.liveSession;
+  if (!s) return;
+  const intervalSec = Math.max(5, Number(SETTINGS.qr_interval_seconds) || 15);
+  const token = await computeZeroApiQrToken(s.current_nonce, intervalSec);
+  if (LAST_RENDERED_NONCE === `${s.id}:${token}`) return;
+  LAST_RENDERED_NONCE = `${s.id}:${token}`;
+  renderQrElement(mode === 'cr' ? 'cr-qr-box' : 'fac-qr-box', s.id, token);
+  if (!document.getElementById('modal-projector').classList.contains('hidden')) {
+    renderQrElement('proj-qr-box', s.id, token, 300);
+  }
+}
+
+function applyFacultyLiveFeedLayout() {
+  const liveFeedOn = Boolean(SETTINGS.live_scan_feed_enabled);
+  const feedBox = document.getElementById('fac-live-feed-box');
+  const grid = document.getElementById('fac-session-grid');
+  const manPanel = document.getElementById('fac-manual-panel');
+  if (feedBox) feedBox.classList.toggle('hidden', !liveFeedOn);
+  if (grid) grid.style.gridTemplateColumns = liveFeedOn ? '' : 'minmax(300px, 420px)';
+  if (grid) grid.style.justifyContent = liveFeedOn ? '' : 'center';
+  if (manPanel) manPanel.classList.toggle('hidden', !liveFeedOn);
+}
+
 async function openSessionMonitor(sessionId, mode) {
   clearSessionLoops();
   QR_PAUSED = false;
   LAST_RENDERED_NONCE = '';
   LAST_FAC_ROSTER_SIG = '';
   LAST_CR_ROSTER_SIG = '';
+  if (mode === 'fac') applyFacultyLiveFeedLayout();
   await refreshSessionMonitorData(sessionId, mode);
+  await renderCurrentZeroApiQr(mode);
+  resetIdleAutoPauseTimer(mode);
+
   CLOCK_TIMER = setInterval(() => {
     const nowStr = new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST';
     const el = document.getElementById(mode === 'cr' ? 'cr-qr-clock' : 'fac-qr-clock');
@@ -1059,21 +1135,21 @@ async function openSessionMonitor(sessionId, mode) {
     const pClock = document.getElementById('proj-clock');
     if (pClock) pClock.textContent = nowStr;
   }, 1000);
-  QR_ROTATE_TIMER = setInterval(async () => {
+
+  // Zero-API QR Rotation: computes next TOTP QR locally every 3s check (0 Vercel API calls!)
+  QR_ROTATE_TIMER = setInterval(() => {
     if (QR_PAUSED || document.hidden) return;
-    const r = await api('rotate_nonce', { session_id: sessionId });
-    if (r.ok) {
-      LAST_RENDERED_NONCE = `${sessionId}:${r.nonce}`;
-      renderQrElement(mode === 'cr' ? 'cr-qr-box' : 'fac-qr-box', sessionId, r.nonce);
-      if (!document.getElementById('modal-projector').classList.contains('hidden')) {
-        renderQrElement('proj-qr-box', sessionId, r.nonce, 300);
-      }
-    }
-  }, (Number(SETTINGS.qr_interval_seconds) || 15) * 1000);
-  const pollMs = Math.max(2, Number(SETTINGS.poll_interval_seconds) || 4) * 1000;
-  ROSTER_POLL_TIMER = setInterval(() => {
-    if (!document.hidden) pollSessionScansOnly(sessionId, mode);
-  }, pollMs);
+    renderCurrentZeroApiQr(mode);
+  }, 3000);
+
+  // Only poll server if Admin turned Live Scan Box ON (CR keeps polling at configured interval)
+  const shouldPoll = mode === 'cr' || Boolean(SETTINGS.live_scan_feed_enabled);
+  if (shouldPoll) {
+    const pollMs = Math.max(4, Number(SETTINGS.poll_interval_seconds) || 10) * 1000;
+    ROSTER_POLL_TIMER = setInterval(() => {
+      if (!QR_PAUSED && !document.hidden) pollSessionScansOnly(sessionId, mode);
+    }, pollMs);
+  }
 }
 
 async function pollSessionScansOnly(sessionId, mode) {
@@ -1278,14 +1354,30 @@ function getEffectiveFacultyMailDelay() {
   return Math.max(0, customMin);
 }
 
-function promptEndFacultySession() {
+async function promptEndFacultySession() {
   if (!FAC_STATE.liveSession) return;
+  // 1 final fetch so both QR scans and Manual ticks are 100% up-to-date in the summary
+  await refreshSessionMonitorData(FAC_STATE.liveSession.id, 'fac');
+  const s = FAC_STATE.liveSession;
+  const roster = FAC_STATE.roster || [];
+  const totalMarked = roster.filter(r => r.status === 'P' || r.status === 'OD').length;
+  const qrCount = roster.filter(r => r.status === 'P' && r.marked_via === 'QR').length;
+  const manOrOd = totalMarked - qrCount;
+  const absCount = Math.max(0, roster.length - totalMarked);
+
+  document.getElementById('end-sess-sub').textContent = `${s.session_code} · ${s.subject_name} · ${s.class_label} (${s.session_date})`;
+  document.getElementById('es-kpi-total').textContent = String(totalMarked);
+  document.getElementById('es-kpi-qr').textContent = String(qrCount);
+  document.getElementById('es-kpi-man').textContent = String(manOrOd);
+  document.getElementById('es-kpi-abs').textContent = String(absCount);
+  renderGroupedRollPills('es-class-summary', roster);
+
   const delayMin = getEffectiveFacultyMailDelay();
   const laterBtn = document.getElementById('btn-end-sess-later');
   if (laterBtn) {
     if (delayMin > 0) {
       laterBtn.classList.remove('hidden');
-      laterBtn.textContent = `Schedule in ${delayMin} min & End Session`;
+      laterBtn.textContent = `Schedule in ${delayMin}m & End`;
     } else {
       laterBtn.classList.add('hidden');
     }
@@ -2269,7 +2361,22 @@ function generateAdminExport() {
   const recMap = new Map((ADM_STATE.records || []).map(r => [`${r.session_id}_${r.student_id}`, r]));
 
   let headers = [], rows = [];
-  if (fmt === 'summary') {
+  if (fmt === 'class_4col') {
+    headers = ['Class Name', 'Enrollment', 'Name', 'Attendance Percentage'];
+    const sortedStudents = [...students].sort((a, b) => {
+      const ca = String(clsMap[a.class_id]?.name || clsMap[a.class_id]?.code || '').localeCompare(String(clsMap[b.class_id]?.name || clsMap[b.class_id]?.code || ''), undefined, { numeric: true });
+      if (ca !== 0) return ca;
+      const ra = String(a.roll_no || a.enrollment_no || '').localeCompare(String(b.roll_no || b.enrollment_no || ''), undefined, { numeric: true });
+      if (ra !== 0) return ra;
+      return String(a.full_name || '').localeCompare(String(b.full_name || ''));
+    });
+    rows = sortedStudents.map(st => {
+      const mySess = sessions.filter(x => (x.class_ids || [x.class_id]).includes(st.class_id));
+      const att = mySess.filter(x => recMap.has(`${x.id}_${st.id}`)).length;
+      const pct = mySess.length ? Math.round((att / mySess.length) * 1000) / 10 : 0;
+      return [clsMap[st.class_id]?.name || clsMap[st.class_id]?.code || '-', st.enrollment_no || '-', st.full_name, pct + '%'];
+    });
+  } else if (fmt === 'summary') {
     headers = ['Class', 'Roll No', 'Enrollment', 'Name', 'Present/OD', 'Total Lectures', '%', 'Status'];
     rows = students.map(st => {
       const mySess = sessions.filter(x => (x.class_ids || [x.class_id]).includes(st.class_id));
@@ -2357,6 +2464,8 @@ function populateAdminPerformanceForm() {
   document.getElementById('perf-poll-val').textContent = pSec + 's';
   document.getElementById('perf-sess-timeout').value = SETTINGS.session_timeout_minutes || 60;
   document.getElementById('perf-max-merge').value = SETTINGS.max_merge_classes || 5;
+  if (document.getElementById('perf-idle-pause')) document.getElementById('perf-idle-pause').value = SETTINGS.idle_auto_pause_minutes || 15;
+  if (document.getElementById('perf-live-feed')) document.getElementById('perf-live-feed').checked = Boolean(SETTINGS.live_scan_feed_enabled);
 }
 
 async function saveAdminPerformance() {
@@ -2364,7 +2473,9 @@ async function saveAdminPerformance() {
     qr_interval_seconds: Number(document.getElementById('perf-qr-timer').value) || 15,
     poll_interval_seconds: Number(document.getElementById('perf-poll-timer').value) || 4,
     session_timeout_minutes: Number(document.getElementById('perf-sess-timeout').value) || 60,
-    max_merge_classes: Math.min(10, Math.max(2, Number(document.getElementById('perf-max-merge').value) || 5))
+    max_merge_classes: Math.min(10, Math.max(2, Number(document.getElementById('perf-max-merge').value) || 5)),
+    idle_auto_pause_minutes: Math.min(60, Math.max(5, Number(document.getElementById('perf-idle-pause')?.value) || 15)),
+    live_scan_feed_enabled: Boolean(document.getElementById('perf-live-feed')?.checked)
   };
   const r = await api('admin_save_settings', { patch });
   if (!r.ok) return toast(r.error, true);

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v9.4</title>
+<title>SmartQR Attendance v9.5</title>
 <link rel="icon" type="image/png" href="assets/logo.png">
 <link rel="apple-touch-icon" href="assets/logo.png">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -595,8 +595,8 @@
           </div>
 
           <div id="fac-live-panel" class="hidden">
-            <div class="session-grid">
-              <div class="qr-card">
+            <div class="session-grid" id="fac-session-grid">
+              <div class="qr-card" id="fac-qr-card">
                 <div style="display:flex;justify-content:center;gap:8px;align-items:center;">
                   <span class="pill green" id="fac-live-pill">LIVE</span>
                   <span id="fac-live-code" class="mono" style="font-size:0.76rem;color:var(--accent);"></span>
@@ -610,13 +610,14 @@
                     <label class="switch"><input id="fac-geo-toggle" type="checkbox" onchange="toggleFacultyGeo()"><span class="slider"></span></label>
                   </div>
 
+                  <button type="button" id="fac-manual-toggle-btn" onclick="openFacultyManualRoster()" class="btn btn-primary">Manual</button>
                   <button type="button" onclick="openProjectorMode()" class="btn btn-ghost">Projector</button>
                   <button type="button" id="fac-pause-btn" onclick="togglePauseQr()" class="btn btn-amber">Pause QR</button>
                   <button type="button" onclick="promptEndFacultySession()" class="btn btn-danger">End Session</button>
                 </div>
               </div>
 
-              <div class="panel" style="margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between;">
+              <div class="panel" id="fac-live-feed-box" style="margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between;">
                 <div>
                   <div class="panel-head" style="margin-bottom:10px;">
                     <div><h3>Scanned Roll Numbers (<span id="fac-scan-count" style="color:var(--green);">0</span>)</h3><small>Class-wise grouped for merged lectures</small></div>
@@ -649,10 +650,13 @@
               </div>
             </div>
 
-            <div class="panel">
+            <div class="panel" id="fac-manual-panel">
               <div class="panel-head">
-                <div><h3>Manual Attendance Roster (Below QR)</h3><small>Tick P or OD manually; synced live with scanned rolls above.</small></div>
-                <input id="fac-roster-search" oninput="renderLiveRoster()" type="text" placeholder="Search roll, enrollment, or name..." class="input-box" style="max-width:260px;">
+                <div><h3>Manual Attendance Roster (QR + Manual Synced)</h3><small>Tick P or OD manually; both QR scans and manual ticks are counted together.</small></div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <button type="button" onclick="refreshFacultyManualRoster()" class="btn btn-ghost" style="padding:7px 10px;">↻ Sync Scans</button>
+                  <input id="fac-roster-search" oninput="renderLiveRoster()" type="text" placeholder="Search roll, enrollment, or name..." class="input-box" style="max-width:240px;">
+                </div>
               </div>
               <div class="table-wrap">
                 <table>
@@ -751,7 +755,7 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v9.4</small>
+          <small>Admin Console v9.5</small>
         </div>
       </div>
 
@@ -1074,6 +1078,7 @@
               <div class="field" style="margin:0;"><label>To Date</label><input id="exp-to" type="date" class="input-box"></div>
               <div class="field" style="margin:0;"><label>Report Format</label>
                 <select id="exp-format" class="input-box">
+                  <option value="class_4col">Class-Wise Percentage (4 Columns)</option>
                   <option value="summary">Summary &amp; Defaulters (&lt;75%)</option>
                   <option value="matrix">Date-Wise Matrix (P/OD/A)</option>
                   <option value="audit">Detailed Audit Log</option>
@@ -1134,6 +1139,10 @@
             <div class="grid-2" style="margin-bottom:18px;">
               <div class="grid-2" style="gap:10px;">
                 <div class="field" style="margin:0;">
+                  <label>Idle Auto-Pause (5–60 Min)</label>
+                  <input id="perf-idle-pause" type="number" min="5" max="60" value="15" class="input-box mono">
+                </div>
+                <div class="field" style="margin:0;">
                   <label>Session Auto-Timeout (Min)</label>
                   <input id="perf-sess-timeout" type="number" min="10" max="480" value="60" class="input-box mono">
                 </div>
@@ -1141,13 +1150,20 @@
                   <label>Max Merged Classes (2–10)</label>
                   <input id="perf-max-merge" type="number" min="2" max="10" value="5" class="input-box mono">
                 </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border-radius:10px;background:var(--bg-3);border:1px solid var(--border);" title="OFF = Zero background polling on Faculty QR (Ultra-low Vercel usage)">
+                  <div>
+                    <div style="font-size:0.74rem;font-weight:700;">Live Scan Box</div>
+                    <div style="font-size:0.65rem;color:var(--text-mute);">OFF = 0 polls</div>
+                  </div>
+                  <label class="switch"><input id="perf-live-feed" type="checkbox"><span class="slider"></span></label>
+                </div>
               </div>
               <div style="padding:12px;border-radius:10px;background:var(--bg-3);border:1px solid var(--border);font-size:0.76rem;color:var(--text-dim);">
-                <strong style="color:var(--green);">Active Optimizations:</strong><br>
-                • 1-request startup (<code>init</code>)<br>
-                • Lightweight delta scan polling<br>
-                • Auto-pause when tab is hidden<br>
-                • Optimistic instant manual ticks
+                <strong style="color:var(--green);">v9.5 Ultra-Low Usage Engine:</strong><br>
+                • Zero-API QR Rotation (0 Vercel calls)<br>
+                • Live Scan Box OFF = 0 background polls<br>
+                • Idle Tab Auto-Pause (Admin timer)<br>
+                • Full summary popup on End Session
               </div>
             </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
@@ -1514,18 +1530,34 @@
   </div>
 </div>
 
-<!-- Faculty End Session Mail Confirmation Modal (3 Choices) -->
+<!-- Faculty Big End Session Summary & Mail Modal (3 Choices) -->
 <div id="modal-end-sess-mail" class="modal-overlay hidden">
-  <div class="modal-card" style="max-width:420px;text-align:center;">
+  <div class="modal-card" style="max-width:680px;">
     <div class="modal-head">
-      <h3>End Attendance Session</h3>
+      <div>
+        <h3>Session Attendance Summary</h3>
+        <div id="end-sess-sub" style="font-size:0.74rem;color:var(--text-mute);"></div>
+      </div>
       <button type="button" class="btn btn-ghost" onclick="closeModal('modal-end-sess-mail')">✕</button>
     </div>
-    <p id="end-sess-mail-msg" style="font-size:0.84rem;color:var(--text-dim);margin-bottom:18px;">Choose how you would like to handle the lecture attendance email before closing.</p>
-    <div style="display:flex;flex-direction:column;gap:10px;">
-      <button type="button" onclick="confirmEndSession('send_now')" class="btn btn-green btn-full">Send Mail Now &amp; End Session</button>
-      <button type="button" onclick="confirmEndSession('schedule')" class="btn btn-amber btn-full" id="btn-end-sess-later">Schedule in 15 min &amp; End Session</button>
-      <button type="button" onclick="confirmEndSession('skip')" class="btn btn-danger btn-full">Close — Do Not Send Mail</button>
+
+    <div class="grid-4" style="margin-bottom:14px;">
+      <div class="stat-card green" style="padding:12px 14px;"><div class="stat-value" id="es-kpi-total" style="font-size:1.35rem;">0</div><div class="stat-label">Total (P + OD)</div></div>
+      <div class="stat-card" style="padding:12px 14px;"><div class="stat-value" id="es-kpi-qr" style="font-size:1.35rem;">0</div><div class="stat-label">QR Scans</div></div>
+      <div class="stat-card amber" style="padding:12px 14px;"><div class="stat-value" id="es-kpi-man" style="font-size:1.35rem;">0</div><div class="stat-label">Manual / OD</div></div>
+      <div class="stat-card red" style="padding:12px 14px;"><div class="stat-value" id="es-kpi-abs" style="font-size:1.35rem;">0</div><div class="stat-label">Absent</div></div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <span style="font-size:0.72rem;font-weight:700;text-transform:uppercase;color:var(--accent);">Class-Wise Present &amp; OD Roll Numbers</span>
+      <button type="button" onclick="copySessionRolls()" class="btn btn-ghost" style="padding:5px 10px;font-size:0.74rem;">Copy Rolls</button>
+    </div>
+    <div id="es-class-summary" class="roll-box" style="max-height:220px;margin-bottom:16px;"></div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;">
+      <button type="button" onclick="confirmEndSession('send_now')" class="btn btn-green">Send Mail Now &amp; End</button>
+      <button type="button" onclick="confirmEndSession('schedule')" class="btn btn-amber" id="btn-end-sess-later">Schedule in 15m &amp; End</button>
+      <button type="button" onclick="confirmEndSession('skip')" class="btn btn-danger">Close — Do Not Send</button>
     </div>
   </div>
 </div>
@@ -1606,6 +1638,6 @@
   </div>
 </div>
 
-<script src="js/app.js?v=9.4"></script>
+<script src="js/app.js?v=9.5"></script>
 </body>
 </html>
