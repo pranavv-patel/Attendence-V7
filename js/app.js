@@ -144,12 +144,14 @@ async function computeZeroApiQrToken(seed, intervalSec) {
 
 function resetIdleAutoPauseTimer(mode) {
   if (IDLE_PAUSE_TIMER) { clearTimeout(IDLE_PAUSE_TIMER); IDLE_PAUSE_TIMER = null; }
+  clearSessionTimeoutWatch();
   const mins = Math.max(5, Number(SETTINGS.idle_auto_pause_minutes) || 15);
   IDLE_PAUSE_TIMER = setTimeout(() => {
     if (!QR_PAUSED) {
       QR_PAUSED = true;
       if (ROSTER_POLL_TIMER) { clearInterval(ROSTER_POLL_TIMER); ROSTER_POLL_TIMER = null; }
   if (IDLE_PAUSE_TIMER) { clearTimeout(IDLE_PAUSE_TIMER); IDLE_PAUSE_TIMER = null; }
+  clearSessionTimeoutWatch();
       const btn = document.getElementById('fac-pause-btn');
       const pill = document.getElementById('fac-live-pill');
       if (btn) btn.textContent = 'Resume QR';
@@ -208,11 +210,80 @@ async function refreshFacultyManualRoster() {
   toast('Roster synced (QR + Manual).');
 }
 
+
+let SESSION_TIMEOUT_INTERVAL = null;
+let SESSION_DEADLINE_MS = 0;
+let SESSION_WARN_SHOWN = false;
+let SESSION_TIMEOUT_MODE = 'fac';
+let END_MODAL_CTX = { mode: 'fac', session: null, roster: [], qrCount: 0 };
+
+function clearSessionTimeoutWatch() {
+  if (SESSION_TIMEOUT_INTERVAL) { clearInterval(SESSION_TIMEOUT_INTERVAL); SESSION_TIMEOUT_INTERVAL = null; }
+  SESSION_DEADLINE_MS = 0;
+  SESSION_WARN_SHOWN = false;
+  closeModal('modal-session-timeout-warn');
+}
+
+function startSessionTimeoutWatch(mode) {
+  clearSessionTimeoutWatch();
+  SESSION_TIMEOUT_MODE = mode;
+  const totalMins = Math.max(5, Number(SETTINGS.session_timeout_minutes) || 60);
+  SESSION_DEADLINE_MS = Date.now() + totalMins * 60 * 1000;
+  SESSION_WARN_SHOWN = false;
+
+  SESSION_TIMEOUT_INTERVAL = setInterval(async () => {
+    const activeSess = mode === 'cr' ? CR_STATE.liveSession : FAC_STATE.liveSession;
+    if (!activeSess) { clearSessionTimeoutWatch(); return; }
+    const remMs = SESSION_DEADLINE_MS - Date.now();
+    const warnThresholdMs = Math.min(2 * 60 * 1000, Math.floor((totalMins * 60 * 1000) / 2));
+
+    if (remMs <= 0) {
+      clearSessionTimeoutWatch();
+      if (mode === 'fac') {
+        await flushPendingManualTicks().catch(() => {});
+      }
+      await closeActiveSession(true, true);
+      toast('Session auto-closed due to timeout (no email sent).', true);
+      return;
+    }
+
+    if (remMs <= warnThresholdMs) {
+      const secs = Math.ceil(remMs / 1000);
+      const mm = String(Math.floor(secs / 60)).padStart(2, '0');
+      const ss = String(secs % 60).padStart(2, '0');
+      const cdEl = document.getElementById('stw-countdown');
+      if (cdEl) cdEl.textContent = `${mm}:${ss}`;
+      const extMins = Math.max(1, Number(SETTINGS.session_extend_minutes) || 2);
+      const extBtn = document.getElementById('stw-extend-btn');
+      if (extBtn) extBtn.textContent = `Extend +${extMins} min`;
+      if (!SESSION_WARN_SHOWN) {
+        SESSION_WARN_SHOWN = true;
+        openModal('modal-session-timeout-warn');
+      }
+    }
+  }, 1000);
+}
+
+function extendLiveSessionTimeout() {
+  const extMins = Math.max(1, Number(SETTINGS.session_extend_minutes) || 2);
+  SESSION_DEADLINE_MS = Math.max(Date.now(), SESSION_DEADLINE_MS) + extMins * 60 * 1000;
+  SESSION_WARN_SHOWN = false;
+  closeModal('modal-session-timeout-warn');
+  resetIdleAutoPauseTimer(SESSION_TIMEOUT_MODE);
+  toast(`Session extended by +${extMins} minute(s).`);
+}
+
+function endSessionFromTimeoutWarn() {
+  closeModal('modal-session-timeout-warn');
+  promptEndSessionUnified(SESSION_TIMEOUT_MODE);
+}
+
 function clearSessionLoops() {
   if (QR_ROTATE_TIMER) { clearInterval(QR_ROTATE_TIMER); QR_ROTATE_TIMER = null; }
   if (CLOCK_TIMER) { clearInterval(CLOCK_TIMER); CLOCK_TIMER = null; }
   if (ROSTER_POLL_TIMER) { clearInterval(ROSTER_POLL_TIMER); ROSTER_POLL_TIMER = null; }
   if (IDLE_PAUSE_TIMER) { clearTimeout(IDLE_PAUSE_TIMER); IDLE_PAUSE_TIMER = null; }
+  clearSessionTimeoutWatch();
 }
 
 function resetLazyFlags() { Object.keys(LOADED_TABS).forEach(k => { LOADED_TABS[k] = false; }); }
@@ -713,13 +784,14 @@ function renderGroupedRollPills(containerId, roster) {
   el.innerHTML = html;
 }
 
-function buildClassWiseEmailPayload() {
-  const s = CURRENT_USER?.role === 'cr' ? CR_STATE.liveSession : FAC_STATE.liveSession;
-  const roster = CURRENT_USER?.role === 'cr' ? CR_STATE.roster : FAC_STATE.roster;
-  const qrCount = CURRENT_USER?.role === 'cr' ? CR_STATE.qrCount : FAC_STATE.qrCount;
+function buildClassWiseEmailPayload(overrideCtx = null) {
+  const ctx = overrideCtx || (END_MODAL_CTX.session && !document.getElementById('modal-end-sess-mail')?.classList.contains('hidden') ? END_MODAL_CTX : null);
+  const s = ctx?.session || (CURRENT_USER?.role === 'cr' ? CR_STATE.liveSession : FAC_STATE.liveSession);
+  const roster = ctx?.roster || (CURRENT_USER?.role === 'cr' ? CR_STATE.roster : FAC_STATE.roster);
+  const qrCount = ctx ? ctx.qrCount : (CURRENT_USER?.role === 'cr' ? CR_STATE.qrCount : FAC_STATE.qrCount);
   if (!s) return null;
 
-  const groups = groupScannedByClass(roster);
+  const groups = groupScannedByClass(roster, s.class_ids);
   const totalMarked = (roster || []).filter(r => r.status === 'P' || r.status === 'OD').length;
   const classBlocks = [];
   for (const [clsLabel, items] of groups.entries()) {
@@ -1281,6 +1353,7 @@ async function openSessionMonitor(sessionId, mode) {
   await refreshSessionMonitorData(sessionId, mode);
   await renderCurrentZeroApiQr(mode);
   resetIdleAutoPauseTimer(mode);
+  startSessionTimeoutWatch(mode);
 
   CLOCK_TIMER = setInterval(() => {
     const nowStr = new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST';
@@ -1502,8 +1575,8 @@ function onFacultyManualTick(studentId, targetStatus, checked) {
   }
 }
 
-function getEffectiveFacultyMailDelay() {
-  const fp = CURRENT_USER?.faculty_permissions || {};
+function getEffectiveFacultyMailDelay(overrideFp = null) {
+  const fp = overrideFp || END_MODAL_CTX.session?.faculty_permissions || CURRENT_USER?.faculty_permissions || {};
   const timerAllowed = SETTINGS.auto_email_enabled && fp.mail_timer_enabled !== false;
   if (!timerAllowed) return 0;
   const customMin = (fp.custom_mail_delay !== undefined && fp.custom_mail_delay !== null && fp.custom_mail_delay !== '')
@@ -1512,17 +1585,31 @@ function getEffectiveFacultyMailDelay() {
   return Math.max(0, customMin);
 }
 
-async function promptEndFacultySession() {
-  if (!FAC_STATE.liveSession) return;
-  // Flush any unsaved manual ticks first (works whether Manual is still open or closed, in BOTH Live Box ON & OFF modes)
-  const flushed = await flushPendingManualTicks();
-  if (!flushed.ok) return toast(flushed.error, true);
-  // 1 final fetch so both QR scans and Manual ticks are 100% up-to-date in the summary
-  await refreshSessionMonitorData(FAC_STATE.liveSession.id, 'fac');
-  const s = FAC_STATE.liveSession;
-  const roster = FAC_STATE.roster || [];
+function promptEndFacultySession() {
+  return promptEndSessionUnified('fac');
+}
+
+async function promptEndSessionUnified(mode, adminSessionId = null) {
+  let s = null, roster = [], qrCount = 0;
+  if (mode === 'fac') {
+    if (!FAC_STATE.liveSession) return;
+    const flushed = await flushPendingManualTicks();
+    if (!flushed.ok) return toast(flushed.error, true);
+    await refreshSessionMonitorData(FAC_STATE.liveSession.id, 'fac');
+    s = FAC_STATE.liveSession; roster = FAC_STATE.roster || []; qrCount = FAC_STATE.qrCount || 0;
+  } else if (mode === 'cr') {
+    if (!CR_STATE.liveSession) return;
+    await refreshSessionMonitorData(CR_STATE.liveSession.id, 'cr');
+    s = CR_STATE.liveSession; roster = CR_STATE.roster || []; qrCount = CR_STATE.qrCount || 0;
+  } else if (mode === 'admin' && adminSessionId) {
+    const res = await api('session_roster', { session_id: adminSessionId });
+    if (!res.ok) return toast(res.error, true);
+    s = res.session; roster = res.roster || []; qrCount = Number(res.qr_count || 0);
+  }
+  if (!s) return;
+
+  END_MODAL_CTX = { mode, session: s, roster, qrCount };
   const totalMarked = roster.filter(r => r.status === 'P' || r.status === 'OD').length;
-  const qrCount = roster.filter(r => r.status === 'P' && r.marked_via === 'QR').length;
   const manOrOd = totalMarked - qrCount;
   const absCount = Math.max(0, roster.length - totalMarked);
 
@@ -1531,9 +1618,26 @@ async function promptEndFacultySession() {
   document.getElementById('es-kpi-qr').textContent = String(qrCount);
   document.getElementById('es-kpi-man').textContent = String(manOrOd);
   document.getElementById('es-kpi-abs').textContent = String(absCount);
-  renderGroupedRollPills('es-class-summary', roster);
 
-  const delayMin = getEffectiveFacultyMailDelay();
+  // Render grouped pills using s.class_ids explicitly
+  const el = document.getElementById('es-class-summary');
+  const groups = groupScannedByClass(roster, s.class_ids);
+  if (!groups.size) {
+    el.innerHTML = '<span style="color:var(--text-mute);font-size:0.78rem;">No students marked present yet.</span>';
+  } else {
+    let html = '';
+    for (const [clsLabel, items] of groups.entries()) {
+      html += `<div>
+        <div style="font-size:0.68rem;font-weight:700;text-transform:uppercase;color:var(--accent);margin-bottom:5px;">${clsLabel} (${items.length})</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          ${items.map(r => `<span class="pill ${r.status === 'OD' ? 'amber' : 'green'} mono">${r.roll_no || r.enrollment_no || r.full_name}${r.status === 'OD' ? ' (OD)' : ''}</span>`).join('')}
+        </div>
+      </div>`;
+    }
+    el.innerHTML = html;
+  }
+
+  const delayMin = getEffectiveFacultyMailDelay(s.faculty_permissions);
   const laterBtn = document.getElementById('btn-end-sess-later');
   if (laterBtn) {
     if (delayMin > 0) {
@@ -1546,37 +1650,64 @@ async function promptEndFacultySession() {
   openModal('modal-end-sess-mail');
 }
 
-async function confirmEndSession(mode) {
+async function confirmEndSession(choice) {
+  const ctx = { ...END_MODAL_CTX };
   closeModal('modal-end-sess-mail');
-  const sid = FAC_STATE.liveSession?.id;
-  if (mode === 'send_now') {
-    await emailFacultySessionReport();
-    await closeActiveSession(true);
+  const sid = ctx.session?.id;
+  if (!sid) return;
+
+  if (choice === 'send_now') {
+    const payload = buildClassWiseEmailPayload(ctx);
+    if (payload) {
+      const r = await api('email_attendance_self', { session_id: sid, subject: payload.subjectLine, text: payload.bodyText });
+      if (!r.ok) toast(r.error, true);
+      else toast(`Attendance report emailed to ${r.sent_to || 'faculty'}!`);
+    }
+    await finishCloseForContext(ctx, true, false);
     return;
   }
-  if (mode === 'skip') {
-    await closeActiveSession(true);
+  if (choice === 'skip') {
+    await finishCloseForContext(ctx, true, false);
     toast('Session closed without sending email.');
     return;
   }
-  // mode === 'schedule'
-  const delayMin = getEffectiveFacultyMailDelay();
-  await closeActiveSession(false);
-  if (sid && delayMin > 0) {
+  // choice === 'schedule'
+  const delayMin = getEffectiveFacultyMailDelay(ctx.session?.faculty_permissions);
+  await finishCloseForContext(ctx, false, false);
+  if (delayMin > 0) {
     toast(`Mail scheduled in ${delayMin} min for this lecture.`);
     setTimeout(() => { api('process_auto_emails', { session_id: sid, delay_minutes: delayMin }); }, delayMin * 60 * 1000 + 2000);
   }
 }
 
-async function closeActiveSession(skipAutoEmail = false) {
-  const s = CURRENT_USER?.role === 'cr' ? CR_STATE.liveSession : FAC_STATE.liveSession;
+async function finishCloseForContext(ctx, skipAutoEmail, autoClosed) {
+  const sid = ctx.session?.id;
+  if (!sid) return;
+  await api('close_session', { session_id: sid, skip_auto_email: Boolean(skipAutoEmail), auto_closed: Boolean(autoClosed) });
+  if (ctx.mode === 'admin') {
+    LOADED_TABS.admDashboard = false;
+    await loadAdminSessions(true);
+  } else {
+    clearSessionLoops();
+    closeModal('modal-projector');
+    if (ctx.mode === 'cr') {
+      CR_STATE.liveSession = null;
+      document.getElementById('cr-live-panel').classList.add('hidden');
+      await loadCRTodayLectures(true);
+    } else {
+      FAC_STATE.liveSession = null;
+      document.getElementById('fac-live-panel').classList.add('hidden');
+      document.getElementById('fac-live-empty')?.classList.remove('hidden');
+    }
+  }
+}
+
+async function closeActiveSession(skipAutoEmail = false, autoClosed = false) {
+  const mode = CURRENT_USER?.role === 'cr' ? 'cr' : 'fac';
+  const s = mode === 'cr' ? CR_STATE.liveSession : FAC_STATE.liveSession;
   if (!s) return;
-  await api('close_session', { session_id: s.id, skip_auto_email: Boolean(skipAutoEmail) });
-  clearSessionLoops();
-  closeModal('modal-projector');
-  toast('Session closed.');
-  if (CURRENT_USER?.role === 'cr') { CR_STATE.liveSession = null; document.getElementById('cr-live-panel').classList.add('hidden'); await loadCRTodayLectures(true); }
-  else { FAC_STATE.liveSession = null; document.getElementById('fac-live-panel').classList.add('hidden'); document.getElementById('fac-live-empty')?.classList.remove('hidden'); }
+  await finishCloseForContext({ mode, session: s }, skipAutoEmail, autoClosed);
+  if (!autoClosed) toast('Session closed.');
 }
 
 // ================= ADMIN PORTAL (LAZY TABS) =================
@@ -2484,13 +2615,7 @@ async function onAdminEditAttTick(studentId, targetStatus, checked) {
 }
 
 async function forceCloseAdminSession(id) {
-  await api('close_session', { session_id: id });
-  toast('Session closed.');
-  if (SETTINGS.auto_email_enabled) {
-    const waitMs = Math.max(1, Number(SETTINGS.auto_email_delay_minutes) || 15) * 60 * 1000;
-    toast(`Auto-email scheduled in ${SETTINGS.auto_email_delay_minutes || 15} min.`);
-    setTimeout(() => { api('process_auto_emails', { session_id: id }); }, waitMs + 2000);
-  } LOADED_TABS.admDashboard = false; await loadAdminSessions(true);
+  await promptEndSessionUnified('admin', id);
 }
 
 // Admin Tab 5: Export Attendance Reports
@@ -2624,6 +2749,7 @@ function populateAdminPerformanceForm() {
   document.getElementById('perf-poll-timer').value = pSec;
   document.getElementById('perf-poll-val').textContent = pSec + 's';
   document.getElementById('perf-sess-timeout').value = SETTINGS.session_timeout_minutes || 60;
+  if (document.getElementById('perf-sess-extend')) document.getElementById('perf-sess-extend').value = SETTINGS.session_extend_minutes || 2;
   document.getElementById('perf-max-merge').value = SETTINGS.max_merge_classes || 5;
   if (document.getElementById('perf-idle-pause')) document.getElementById('perf-idle-pause').value = SETTINGS.idle_auto_pause_minutes || 15;
   if (document.getElementById('perf-live-feed')) document.getElementById('perf-live-feed').checked = Boolean(SETTINGS.live_scan_feed_enabled);
@@ -2633,7 +2759,8 @@ async function saveAdminPerformance() {
   const patch = {
     qr_interval_seconds: Number(document.getElementById('perf-qr-timer').value) || 15,
     poll_interval_seconds: Number(document.getElementById('perf-poll-timer').value) || 4,
-    session_timeout_minutes: Number(document.getElementById('perf-sess-timeout').value) || 60,
+    session_timeout_minutes: Math.max(5, Number(document.getElementById('perf-sess-timeout').value) || 60),
+    session_extend_minutes: Math.min(30, Math.max(1, Number(document.getElementById('perf-sess-extend')?.value) || 2)),
     max_merge_classes: Math.min(10, Math.max(2, Number(document.getElementById('perf-max-merge').value) || 5)),
     idle_auto_pause_minutes: Math.min(60, Math.max(5, Number(document.getElementById('perf-idle-pause')?.value) || 15)),
     live_scan_feed_enabled: Boolean(document.getElementById('perf-live-feed')?.checked)

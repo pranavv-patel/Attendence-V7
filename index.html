@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v9.9</title>
+<title>SmartQR Attendance v9.10</title>
 <link rel="icon" type="image/png" href="assets/logo.png">
 <link rel="apple-touch-icon" href="assets/logo.png">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -519,7 +519,7 @@
           <div style="display:flex;flex-direction:column;gap:8px;">
             <button type="button" onclick="openProjectorMode()" class="btn btn-ghost btn-full">Projector Fullscreen</button>
             <button type="button" id="btn-cr-mark-self" onclick="crMarkSelfAttendance()" class="btn btn-green btn-full">Mark My Attendance</button>
-            <button type="button" onclick="closeActiveSession()" class="btn btn-danger btn-full">Close QR</button>
+            <button type="button" onclick="promptEndSessionUnified('cr')" class="btn btn-danger btn-full">Close QR</button>
           </div>
         </div>
         <div class="panel" style="margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between;">
@@ -765,7 +765,7 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v9.9</small>
+          <small>Admin Console v9.10</small>
         </div>
       </div>
 
@@ -1154,7 +1154,11 @@
                 </div>
                 <div class="field" style="margin:0;">
                   <label>Session Auto-Timeout (Min)</label>
-                  <input id="perf-sess-timeout" type="number" min="10" max="480" value="60" class="input-box mono">
+                  <input id="perf-sess-timeout" type="number" min="5" max="480" value="60" class="input-box mono">
+                </div>
+                <div class="field" style="margin:0;">
+                  <label>Timeout Extend (Min)</label>
+                  <input id="perf-sess-extend" type="number" min="1" max="30" value="2" class="input-box mono">
                 </div>
                 <div class="field" style="margin:0;">
                   <label>Max Merged Classes (2–10)</label>
@@ -1591,6 +1595,23 @@
   </div>
 </div>
 
+
+<!-- Session Auto-Timeout Warning Modal (Faculty & CR) -->
+<div id="modal-session-timeout-warn" class="modal-overlay hidden">
+  <div class="modal-card" style="max-width:480px;width:92vw;text-align:center;padding:28px 24px;border:2px solid rgba(245,158,11,0.5);">
+    <div style="width:68px;height:68px;margin:0 auto 14px;border-radius:50%;background:rgba(245,158,11,0.14);border:2px solid var(--amber);display:flex;align-items:center;justify-content:center;font-size:1.8rem;color:var(--amber);font-weight:800;">⏱</div>
+    <h3 style="color:var(--amber);font-size:1.25rem;margin-bottom:6px;">Session Auto-Closing Soon</h3>
+    <p style="font-size:0.84rem;color:var(--text-dim);margin-bottom:14px;line-height:1.5;">
+      This live QR session will auto-close in <strong id="stw-countdown" class="mono" style="color:var(--red);font-size:1rem;">02:00</strong>.<br>
+      <span style="color:var(--text-mute);font-size:0.78rem;">Auto-closed sessions do <strong>not</strong> send or schedule attendance emails.</span>
+    </p>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <button type="button" id="stw-extend-btn" onclick="extendLiveSessionTimeout()" class="btn btn-primary" style="padding:12px;">Extend +2 min</button>
+      <button type="button" onclick="endSessionFromTimeoutWarn()" class="btn btn-danger" style="padding:12px;">End Session Now</button>
+    </div>
+  </div>
+</div>
+
 <!-- Add New Semester Modal (Auto-Ends Old Semester) -->
 <div id="modal-new-sem" class="modal-overlay hidden">
   <div class="modal-card" style="max-width:420px;">
@@ -1667,6 +1688,6 @@
   </div>
 </div>
 
-<script src="js/app.js?v=9.9"></script>
+<script src="js/app.js?v=9.10"></script>
 </body>
 </html>

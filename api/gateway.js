@@ -1194,6 +1194,10 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
         sbFetch('classes?select=id,name,code'),
         sbFetch('subjects?select=id,name,code')
       ]);
+      const facRows = sRows[0]?.faculty_id
+        ? await sbFetch(`users?id=eq.${sRows[0].faculty_id}&select=id,full_name,email,faculty_permissions`).catch(() => [])
+        : [];
+      const sessFac = facRows?.[0] || null;
       const session = sRows[0];
       if (!session) return res.status(404).json({ ok: false, error: 'Session not found.' });
 
@@ -1230,7 +1234,10 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
           class_names: cIds.map(id => clsMap[id]?.name || 'Class'),
           class_label: cIds.map(id => clsMap[id]?.code || clsMap[id]?.name || 'Class').join(' + '),
           subject_name: subMap[session.subject_id]?.name || 'Subject',
-          subject_code: subMap[session.subject_id]?.code || ''
+          subject_code: subMap[session.subject_id]?.code || '',
+          faculty_name: sessFac?.full_name || 'Faculty',
+          faculty_email: sessFac?.email || '',
+          faculty_permissions: sessFac?.faculty_permissions || {}
         },
         roster,
         qr_count: qrCount,
@@ -1325,14 +1332,15 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       const sess = requireRole(req, res, ['cr', 'faculty', 'admin']);
       if (!sess) return;
       const patch = { is_active: false, closed_at: new Date().toISOString() };
-      if (body.skip_auto_email === true) {
+      if (body.skip_auto_email === true || body.auto_closed === true) {
         patch.auto_email_sent = true;
       }
       await sbFetch(`attendance_sessions?id=eq.${body.session_id}`, {
         method: 'PATCH',
         body: JSON.stringify(patch)
       });
-      await logAudit('SESSION_CLOSED', sess.id, `Closed session ${body.session_id}${body.skip_auto_email ? ' (Mail skipped)' : ''}`);
+      const evType = body.auto_closed === true ? 'SESSION_AUTO_CLOSED' : 'SESSION_CLOSED';
+      await logAudit(evType, sess.id, `${body.auto_closed === true ? 'Auto-closed (timeout, no mail)' : 'Closed'} session ${body.session_id}${patch.auto_email_sent ? ' (Mail skipped)' : ''}`);
       return res.json({ ok: true });
     }
 
@@ -1610,20 +1618,25 @@ ${arr.join(', ')}`;
     }
 
     if (action === 'email_attendance_self') {
-      const user = requireRole(req, res, ['faculty', 'admin']);
+      const user = requireRole(req, res, ['cr', 'faculty', 'admin']);
       if (!user) return;
-      if (!user.email || !user.email.includes('@')) {
-        return res.status(400).json({ ok: false, error: 'Your profile has no valid email ID.' });
-      }
       const smtp = await getSmtpCreds();
       if (!smtp) return res.status(400).json({ ok: false, error: 'Admin has not configured Gmail SMTP yet.' });
 
+      let recipientEmail = (user.email || '').trim();
       let subj = String(body.subject || 'Lecture Attendance Report').slice(0, 200);
       let txt = String(body.text || '').slice(0, 20000);
       const sessId = cleanNullableText(body.session_id);
       if (sessId) {
-        const sRows = await sbFetch(`attendance_sessions?id=eq.${sessId}&select=id,email_sent_count`).catch(() => []);
-        const prevCount = Number(sRows?.[0]?.email_sent_count || 0);
+        const sRows = await sbFetch(`attendance_sessions?id=eq.${sessId}&select=id,faculty_id,email_sent_count`).catch(() => []);
+        const sessObj = sRows?.[0];
+        if (sessObj?.faculty_id && (user.role === 'admin' || user.role === 'cr')) {
+          const fRows = await sbFetch(`users?id=eq.${sessObj.faculty_id}&select=email`).catch(() => []);
+          if (fRows?.[0]?.email && fRows[0].email.includes('@')) {
+            recipientEmail = fRows[0].email.trim();
+          }
+        }
+        const prevCount = Number(sessObj?.email_sent_count || 0);
         if (prevCount > 0) {
           if (!subj.startsWith('[UPDATED ATTENDANCE]')) subj = `[UPDATED ATTENDANCE] ${subj}`;
           txt = `Updated At: ${formatISTDateTime()}\n${txt}`;
@@ -1637,14 +1650,17 @@ ${arr.join(', ')}`;
           })
         }).catch(() => {});
       }
+      if (!recipientEmail || !recipientEmail.includes('@')) {
+        return res.status(400).json({ ok: false, error: 'No valid email ID found for this lecture faculty.' });
+      }
       const transporter = nodemailer.createTransport({ service: 'gmail', auth: smtp });
       await transporter.sendMail({
         from: `"SmartQR Attendance" <${smtp.user}>`,
-        to: user.email,
+        to: recipientEmail,
         subject: subj,
         text: txt
       });
-      return res.json({ ok: true });
+      return res.json({ ok: true, sent_to: recipientEmail });
     }
 
     // ================= LAZY ADMIN TAB ENDPOINTS =================
