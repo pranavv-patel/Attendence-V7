@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v9",
-  "version": "9.8.0",
-  "description": "SmartQR Attendance v9.8 - Instant Projector Mode Fix, Zero-Request Manual Open, Batch Save & Close Manual, and Auto-Sync on End Session",
+  "version": "9.9.0",
+  "description": "SmartQR Attendance v9.9 - Shared-Device Reset Request on Login, Auto-Unbind on Approval, and 1-Click Unbind Device for Faculty & Admin",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"

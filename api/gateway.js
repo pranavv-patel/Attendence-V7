@@ -420,10 +420,12 @@ module.exports = async (req, res) => {
           await upsertLoginAlert({ alertType, targetUser: u, deviceOwner, deviceFp });
           await logAudit('LOGIN_BLOCKED_' + alertType, u.id, `Blocked login for ${u.full_name} (${u.roll_no || u.enrollment_no || '-'}) from ${deviceOwner ? deviceOwner.full_name + "'s device" : 'unrecognized device'}`);
           if (deviceOwner) {
-            // Silent block on student screen — alert pops up on Faculty screen instead
+            // Block login without leaking old owner's identity, but allow student to submit a Device Change Request
             return res.status(403).json({
               ok: false,
-              error: 'This device is already registered to another student. Login blocked.'
+              error: 'DEVICE_MISMATCH',
+              student_id: u.id,
+              message: 'This device is currently bound to another student account. Submit a Device Change Request below so Faculty or Admin can reset and bind it to you.'
             });
           }
           return res.status(403).json({
@@ -435,12 +437,14 @@ module.exports = async (req, res) => {
         }
 
         if (!u.device_fp && deviceOwner) {
-          // Case B: Unbound student trying to log in from another student's bound device (silent block on student screen)
+          // Case B: Unbound student trying to log in from another student's bound device
           await upsertLoginAlert({ alertType: 'CASE_B', targetUser: u, deviceOwner, deviceFp });
           await logAudit('LOGIN_BLOCKED_CASE_B', u.id, `1-Device-1-Student block: ${deviceOwner.full_name}'s device tried logging into ${u.full_name}`);
           return res.status(403).json({
             ok: false,
-            error: 'This device is already registered to another student. Login blocked.'
+            error: 'DEVICE_MISMATCH',
+            student_id: u.id,
+            message: 'This device is currently bound to another student account. Submit a Device Change Request below so Faculty or Admin can reset and bind it to you.'
           });
         }
 
@@ -578,6 +582,23 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       if (!sess) return;
       const alertId = cleanNullableText(body.alert_id);
       if (!alertId) return res.status(400).json({ ok: false, error: 'Missing alert_id.' });
+      if (body.unbind_owner === true) {
+        const ownerId = cleanNullableText(body.device_owner_id);
+        const fp = cleanNullableText(body.attempted_device_fp);
+        if (ownerId) {
+          await sbFetch(`users?id=eq.${ownerId}&role=in.(student,cr)`, {
+            method: 'PATCH',
+            body: JSON.stringify({ device_fp: null })
+          });
+        }
+        if (fp) {
+          await sbFetch(`users?device_fp=eq.${encodeURIComponent(fp)}&role=in.(student,cr)`, {
+            method: 'PATCH',
+            body: JSON.stringify({ device_fp: null })
+          });
+        }
+        await logAudit('DEVICE_UNBOUND_ALERT', sess.id, `Unbound shared device (${fp || ownerId || '-'}) from Login Alert ${alertId}`);
+      }
       if (body.mark_absent === true && cleanNullableText(body.session_id)) {
         const sid = cleanNullableText(body.session_id);
         const stuIds = Array.isArray(body.student_ids) ? body.student_ids.map(x => cleanNullableText(x)).filter(Boolean) : [];
@@ -1140,6 +1161,13 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       const reqItem = reqRows[0];
       if (!reqItem) return res.status(404).json({ ok: false, error: 'Request not found.' });
       if (decision === 'APPROVED') {
+        // Release this device from any other student holding it so the approved student won't hit Case B
+        if (reqItem.new_device_fp) {
+          await sbFetch(`users?device_fp=eq.${encodeURIComponent(reqItem.new_device_fp)}&id=neq.${reqItem.student_id}&role=in.(student,cr)`, {
+            method: 'PATCH',
+            body: JSON.stringify({ device_fp: null })
+          });
+        }
         await sbFetch(`users?id=eq.${reqItem.student_id}`, {
           method: 'PATCH',
           body: JSON.stringify({ device_fp: reqItem.new_device_fp })
@@ -2403,6 +2431,13 @@ ${arr.join(', ')}`;
       if (!reqItem) return res.status(404).json({ ok: false, error: 'Request not found.' });
 
       if (decision === 'APPROVED') {
+        // Release this device from any other student holding it so the approved student won't hit Case B
+        if (reqItem.new_device_fp) {
+          await sbFetch(`users?device_fp=eq.${encodeURIComponent(reqItem.new_device_fp)}&id=neq.${reqItem.student_id}&role=in.(student,cr)`, {
+            method: 'PATCH',
+            body: JSON.stringify({ device_fp: null })
+          });
+        }
         await sbFetch(`users?id=eq.${reqItem.student_id}`, {
           method: 'PATCH',
           body: JSON.stringify({ device_fp: reqItem.new_device_fp })

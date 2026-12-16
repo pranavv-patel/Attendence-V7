@@ -1095,7 +1095,10 @@ function renderLoginAlertsList(containerId, alerts) {
           <div><strong>${a.target_name}</strong> (${a.target_roll || '-'}) ${a.class_code ? '· ' + a.class_code : ''}</div>
           <div style="font-size:0.76rem;color:var(--text-dim);margin-top:2px;">${actor}</div>
         </div>
-        <button type="button" onclick="dismissLoginAlert('${a.id}','${containerId}')" class="btn btn-ghost">Dismiss</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${isCaseB ? `<button type="button" onclick="unbindAlertDevice('${a.id}','${a.device_owner_id || ''}','${escapeHtmlSafe(a.attempted_device_fp || '')}','${containerId}')" class="btn btn-amber">Unbind Device</button>` : ''}
+          <button type="button" onclick="dismissLoginAlert('${a.id}','${containerId}')" class="btn btn-ghost">Dismiss</button>
+        </div>
       </div>
     `;
   }).join('') : '<p style="color:var(--text-mute);font-size:0.82rem;">No active unauthorized login alerts.</p>';
@@ -1155,6 +1158,19 @@ async function loadFacultyLoginAlerts() {
   const res = await api('faculty_login_alerts');
   if (!res.ok) return toast(res.error, true);
   renderLoginAlertsList('fac-alerts-list', res.alerts || []);
+}
+
+async function unbindAlertDevice(alertId, ownerId, deviceFp, containerId) {
+  const r = await api('dismiss_login_alert', {
+    alert_id: alertId,
+    unbind_owner: true,
+    device_owner_id: ownerId || null,
+    attempted_device_fp: deviceFp || null
+  });
+  if (!r.ok) return toast(r.error, true);
+  toast('Device unbound & alert dismissed! Student can now log in.');
+  if (containerId === 'fac-alerts-list') await loadFacultyLoginAlerts();
+  else await loadAdminDevicesLogs(true);
 }
 
 async function dismissLoginAlert(alertId, containerId) {
