@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v9.10</title>
+<title>SmartQR Attendance v9.11</title>
 <link rel="icon" type="image/png" href="assets/logo.png">
 <link rel="apple-touch-icon" href="assets/logo.png">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -587,6 +587,7 @@
         <button type="button" class="menu-toggle" onclick="document.getElementById('fac-sidebar').classList.toggle('open')">☰</button>
         <div class="page-title" id="fac-page-title">Live QR <span>& Roster</span></div>
         <div class="topbar-right">
+          <button type="button" id="btn-fac-sess-settings" onclick="openFacultySessionSettings()" class="btn btn-primary hidden">⚙ Session Settings</button>
           <button type="button" class="btn btn-green" onclick="openFacultyExtraModal()">+ Extra / Proxy Lecture</button>
           <button type="button" class="btn btn-ghost" onclick="toggleTheme()" data-theme-btn>☀️ Light</button>
         </div>
@@ -604,7 +605,7 @@
           </div>
 
           <div id="fac-live-panel" class="hidden">
-            <div class="session-grid" id="fac-session-grid">
+            <div class="session-grid" id="fac-session-grid" style="grid-template-columns:minmax(320px, 440px) 1fr;">
               <div class="qr-card" id="fac-qr-card">
                 <div style="display:flex;justify-content:center;gap:8px;align-items:center;">
                   <span class="pill green" id="fac-live-pill">LIVE</span>
@@ -612,21 +613,24 @@
                 </div>
                 <h3 id="fac-live-title" style="margin-top:8px;font-size:0.95rem;"></h3>
                 <div id="fac-qr-box" class="qr-canvas"></div>
-                <div id="fac-qr-clock" class="mono" style="color:var(--green);font-size:0.82rem;margin-bottom:10px;">--:--:-- IST</div>
-                <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:8px;align-items:center;">
-                  <div style="display:flex;align-items:center;gap:8px;padding:4px 10px;border-radius:9px;background:var(--bg-3);border:1px solid var(--border);">
-                    <span style="font-size:0.74rem;font-weight:700;">GPS</span>
-                    <label class="switch"><input id="fac-geo-toggle" type="checkbox" onchange="toggleFacultyGeo()"><span class="slider"></span></label>
-                  </div>
-
-                  <button type="button" id="fac-manual-toggle-btn" onclick="openFacultyManualRoster()" class="btn btn-primary">Manual</button>
-                  <button type="button" onclick="openProjectorMode()" class="btn btn-ghost">Projector</button>
-                  <button type="button" id="fac-pause-btn" onclick="togglePauseQr()" class="btn btn-amber">Pause QR</button>
-                  <button type="button" onclick="promptEndFacultySession()" class="btn btn-danger">End Session</button>
-                </div>
+                <div id="fac-qr-clock" class="mono" style="color:var(--green);font-size:0.86rem;">--:--:-- IST</div>
               </div>
 
-              <div class="panel" id="fac-live-feed-box" style="margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between;">
+              <div id="fac-right-col" style="display:flex;flex-direction:column;gap:16px;">
+                <div class="panel" id="fac-live-dev-box" style="margin-bottom:0;">
+                  <div class="panel-head" style="margin-bottom:10px;">
+                    <div>
+                      <h3>Device Change Requests <span id="fac-live-dev-count" class="pill amber" style="margin-left:4px;">0</span></h3>
+                      <small id="fac-live-dev-sub">Auto-refreshes every 30s while QR is ON</small>
+                    </div>
+                    <button type="button" onclick="loadLiveSessionDeviceRequests(false)" class="btn btn-ghost" style="padding:6px 10px;font-size:0.74rem;">↻ Refresh</button>
+                  </div>
+                  <div id="fac-live-dev-list" style="display:flex;flex-direction:column;gap:8px;max-height:260px;overflow-y:auto;">
+                    <p style="color:var(--text-mute);font-size:0.8rem;">No pending device change requests.</p>
+                  </div>
+                </div>
+
+                <div class="panel" id="fac-live-feed-box" style="margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between;">
                 <div>
                   <div class="panel-head" style="margin-bottom:10px;">
                     <div><h3>Scanned Roll Numbers (<span id="fac-scan-count" style="color:var(--green);">0</span>)</h3><small>Class-wise grouped for merged lectures</small></div>
@@ -656,6 +660,7 @@
                     </div>
                   </div>
                 </div>
+              </div>
               </div>
             </div>
 
@@ -765,7 +770,7 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v9.10</small>
+          <small>Admin Console v9.11</small>
         </div>
       </div>
 
@@ -1159,6 +1164,10 @@
                 <div class="field" style="margin:0;">
                   <label>Timeout Extend (Min)</label>
                   <input id="perf-sess-extend" type="number" min="1" max="30" value="2" class="input-box mono">
+                </div>
+                <div class="field" style="margin:0;">
+                  <label>Device Req Refresh (Sec)</label>
+                  <input id="perf-dev-refresh" type="number" min="10" max="120" value="30" class="input-box mono">
                 </div>
                 <div class="field" style="margin:0;">
                   <label>Max Merged Classes (2–10)</label>
@@ -1563,6 +1572,54 @@
   </div>
 </div>
 
+
+<!-- Faculty Session Settings Modal (All Controls + Restored Headcount Box) -->
+<div id="modal-fac-sess-settings" class="modal-overlay hidden">
+  <div class="modal-card" style="max-width:520px;width:94vw;">
+    <div class="modal-head">
+      <div>
+        <h3>Session Settings &amp; Controls</h3>
+        <div id="fss-sub" style="font-size:0.74rem;color:var(--text-mute);"></div>
+      </div>
+      <button type="button" class="btn btn-ghost" onclick="closeModal('modal-fac-sess-settings')">✕</button>
+    </div>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-radius:10px;background:var(--bg-3);border:1px solid var(--border);margin-bottom:14px;">
+      <div>
+        <div style="font-size:0.82rem;font-weight:700;">Classroom GPS Geofence</div>
+        <div style="font-size:0.72rem;color:var(--text-mute);">When OFF, students mark attendance without any location/distance check.</div>
+      </div>
+      <label class="switch"><input id="fac-geo-toggle" type="checkbox" onchange="toggleFacultyGeo()"><span class="slider"></span></label>
+    </div>
+
+    <div class="hc-box" style="margin-top:0;margin-bottom:16px;">
+      <div style="font-size:0.7rem;font-weight:700;text-transform:uppercase;color:var(--accent);margin-bottom:8px;">Headcount Verification (Info Only — Always Available)</div>
+      <div class="grid-3" style="align-items:end;gap:10px;">
+        <div>
+          <label style="font-size:0.68rem;color:var(--text-mute);font-weight:700;">Manual Count</label>
+          <input id="fac-hc-modal-input" type="number" min="0" placeholder="Count" class="input-box mono" style="margin-top:4px;">
+        </div>
+        <div style="padding:8px 10px;border-radius:8px;background:var(--bg-2);border:1px solid var(--border);">
+          <div style="font-size:0.66rem;color:var(--text-mute);font-weight:700;">QR Count</div>
+          <div id="fac-hc-modal-qr" class="mono" style="font-size:1.05rem;color:var(--accent);">0</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <span id="fac-hc-modal-status" class="pill blue" style="justify-content:center;">Enter Count</span>
+          <button type="button" onclick="saveHeadcount('fac-modal')" class="btn btn-primary" style="padding:7px 10px;">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">
+      <button type="button" onclick="closeModal('modal-fac-sess-settings'); openFacultyManualRoster();" class="btn btn-primary" style="padding:11px;">Manual Roster</button>
+      <button type="button" onclick="closeModal('modal-fac-sess-settings'); openProjectorMode();" class="btn btn-ghost" style="padding:11px;">Projector Mode</button>
+      <button type="button" id="fac-pause-btn" onclick="togglePauseQr()" class="btn btn-amber" style="padding:11px;">Pause QR</button>
+      <button type="button" onclick="markCurrentSessionNA()" class="btn btn-ghost" style="padding:11px;border-color:rgba(245,158,11,0.45);color:var(--amber);">Mark All NA</button>
+    </div>
+    <button type="button" onclick="closeModal('modal-fac-sess-settings'); promptEndFacultySession();" class="btn btn-danger btn-full" style="padding:12px;">End Session &amp; Summary</button>
+  </div>
+</div>
+
 <!-- Faculty Big End Session Summary & Mail Modal (3 Choices) -->
 <div id="modal-end-sess-mail" class="modal-overlay hidden">
   <div class="modal-card" style="max-width:1080px;width:94vw;padding:28px;">
@@ -1579,6 +1636,10 @@
       <div class="stat-card" style="padding:12px 14px;"><div class="stat-value" id="es-kpi-qr" style="font-size:1.35rem;">0</div><div class="stat-label">QR Scans</div></div>
       <div class="stat-card amber" style="padding:12px 14px;"><div class="stat-value" id="es-kpi-man" style="font-size:1.35rem;">0</div><div class="stat-label">Manual / OD</div></div>
       <div class="stat-card red" style="padding:12px 14px;"><div class="stat-value" id="es-kpi-abs" style="font-size:1.35rem;">0</div><div class="stat-label">Absent</div></div>
+    </div>
+    <div id="es-hc-bar" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 14px;border-radius:10px;background:var(--bg-3);border:1px solid var(--border);margin-bottom:12px;font-size:0.8rem;">
+      <div><strong>Headcount Check:</strong> QR Count <span id="es-hc-qr" class="mono" style="color:var(--accent);">0</span> · Manual Count <span id="es-hc-man" class="mono" style="color:var(--amber);">Not Entered</span></div>
+      <span id="es-hc-badge" class="pill blue">Not Entered</span>
     </div>
 
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
@@ -1688,6 +1749,6 @@
   </div>
 </div>
 
-<script src="js/app.js?v=9.10"></script>
+<script src="js/app.js?v=9.11"></script>
 </body>
 </html>

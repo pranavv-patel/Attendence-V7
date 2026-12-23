@@ -1066,7 +1066,7 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
         const nonce = crypto.randomBytes(6).toString('hex');
         const updated = await sbFetch(`attendance_sessions?id=eq.${existing.id}`, {
           method: 'PATCH',
-          body: JSON.stringify({ is_active: true, current_nonce: nonce })
+          body: JSON.stringify({ is_active: true, is_na: false, current_nonce: nonce })
         });
         const resumedSess = updated[0] || { ...existing, is_active: true, current_nonce: nonce };
         await logAudit('SESSION_RESUMED', sess.id, `Resumed ${resumedSess.session_code} for attendance update`);
@@ -1343,6 +1343,28 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       await logAudit(evType, sess.id, `${body.auto_closed === true ? 'Auto-closed (timeout, no mail)' : 'Closed'} session ${body.session_id}${patch.auto_email_sent ? ' (Mail skipped)' : ''}`);
       return res.json({ ok: true });
     }
+
+    if (action === 'mark_session_na') {
+      const sess = requireRole(req, res, ['faculty', 'admin']);
+      if (!sess) return;
+      const sessionId = cleanNullableText(body.session_id);
+      if (!sessionId) return res.status(400).json({ ok: false, error: 'Missing session_id.' });
+      await Promise.all([
+        sbFetch(`attendance_records?session_id=eq.${sessionId}`, { method: 'DELETE', prefer: 'return=minimal' }),
+        sbFetch(`attendance_sessions?id=eq.${sessionId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            is_na: true,
+            is_active: false,
+            auto_email_sent: true,
+            closed_at: new Date().toISOString()
+          })
+        })
+      ]);
+      await logAudit('SESSION_MARKED_NA', sess.id, `Marked session ${sessionId} as NA (excluded from lectures & attendance %)`);
+      return res.json({ ok: true });
+    }
+
 
         // ================= v8.6: FACULTY ASSIGNMENTS =================
     if (action === 'faculty_assignments') {
@@ -1675,18 +1697,29 @@ ${arr.join(', ')}`;
       const [users, classes, sessions, records, deviceReqs, logs] = await Promise.all([
         safeQuery('users?select=id,role,class_id,is_active'),
         safeQuery('classes?order=name.asc&select=id,name,code,semester'),
-        safeQuery('attendance_sessions?select=id,class_id,class_ids,session_date,session_type,is_active'),
+        safeQuery('attendance_sessions?select=id,class_id,class_ids,session_date,session_type,is_active,is_na'),
         safeQuery('attendance_records?select=session_id,student_id,status'),
         safeQuery('device_change_requests?status=eq.PENDING&select=id'),
         safeQuery('audit_logs?order=created_at.desc&limit=15&select=*')
       ]);
 
-      const students = (users || []).filter(u => u.role === 'student' || u.role === 'cr');
+      const students = (users || []).filter(u => (u.role === 'student' || u.role === 'cr') && u.is_active !== false);
       const faculty = (users || []).filter(u => u.role === 'faculty');
-      const liveSessions = (sessions || []).filter(s => s.is_active);
+      const liveSessions = (sessions || []).filter(s => s.is_active && !s.is_na);
+
+      // Session-level validity: must NOT be marked NA and must have >= 1 P or OD mark across the session
+      const sessionMarkCount = {};
+      for (const r of records || []) {
+        if (r.status === 'P' || r.status === 'OD') {
+          sessionMarkCount[r.session_id] = (sessionMarkCount[r.session_id] || 0) + 1;
+        }
+      }
+      const validSessions = (sessions || []).filter(se => se.is_na !== true && (sessionMarkCount[se.id] || 0) > 0);
+      const validSessIdSet = new Set(validSessions.map(se => se.id));
 
       let totalP = 0, totalOD = 0;
       for (const r of records || []) {
+        if (!validSessIdSet.has(r.session_id)) continue;
         if (r.status === 'P') totalP++;
         else if (r.status === 'OD') totalOD++;
       }
@@ -1694,10 +1727,12 @@ ${arr.join(', ')}`;
       const classBreakdown = (classes || []).map(c => {
         const cStudents = students.filter(st => st.class_id === c.id);
         const cStuCount = cStudents.length;
-        const cSessions = (sessions || []).filter(se => normalizeClassIds(se.class_id, se.class_ids).includes(c.id));
+        const cStuIds = new Set(cStudents.map(st => st.id));
+        const cSessions = validSessions.filter(se => normalizeClassIds(se.class_id, se.class_ids).includes(c.id));
         const lecHeld = cSessions.length;
         const cSessIds = new Set(cSessions.map(se => se.id));
-        const cRecs = (records || []).filter(r => cSessIds.has(r.session_id));
+        // STRICT CLASS ISOLATION: only count records belonging to students of THIS class
+        const cRecs = (records || []).filter(r => cSessIds.has(r.session_id) && cStuIds.has(r.student_id));
 
         let pCnt = 0, odCnt = 0;
         const attByStu = {};
@@ -1710,10 +1745,10 @@ ${arr.join(', ')}`;
         }
 
         const totalSlots = cStuCount * lecHeld;
-        const presentPct = totalSlots > 0 ? Math.round((pCnt / totalSlots) * 1000) / 10 : 0;
-        const odPct = totalSlots > 0 ? Math.round((odCnt / totalSlots) * 1000) / 10 : 0;
+        const presentPct = totalSlots > 0 ? Math.min(100, Math.max(0, Math.round((pCnt / totalSlots) * 1000) / 10)) : 0;
+        const odPct = totalSlots > 0 ? Math.min(100, Math.max(0, Math.round((odCnt / totalSlots) * 1000) / 10)) : 0;
         const absCnt = Math.max(0, totalSlots - pCnt - odCnt);
-        const absentPct = totalSlots > 0 ? Math.round((absCnt / totalSlots) * 1000) / 10 : 0;
+        const absentPct = totalSlots > 0 ? Math.min(100, Math.max(0, Math.round((absCnt / totalSlots) * 1000) / 10)) : 0;
 
         let defaulters = 0;
         if (lecHeld > 0) {
@@ -1764,9 +1799,10 @@ ${arr.join(', ')}`;
       const student = stuRows?.[0];
       if (!student) return res.status(404).json({ ok: false, error: 'Student not found.' });
 
-      const [subjects, allSessions, stuRecords, allAsgns, stuSubs, semesters] = await Promise.all([
+      const [subjects, allSessions, allRecSessIds, stuRecords, allAsgns, stuSubs, semesters] = await Promise.all([
         sbFetch('subjects?select=id,name,code'),
-        sbFetch('attendance_sessions?order=session_date.desc,created_at.desc&select=id,session_code,class_id,class_ids,subject_id,session_date,session_type'),
+        sbFetch('attendance_sessions?order=session_date.desc,created_at.desc&select=id,session_code,class_id,class_ids,subject_id,session_date,session_type,is_na'),
+        sbFetch('attendance_records?select=session_id,status'),
         sbFetch(`attendance_records?student_id=eq.${studentId}&select=session_id,status,marked_via,marked_at`),
         sbFetch('assignments?order=due_date.asc.nullslast,created_at.desc&select=id,title,class_id,class_ids,subject_id,due_date,created_at'),
         sbFetch(`assignment_submissions?student_id=eq.${studentId}&select=assignment_id,submitted,remarks,updated_at`),
@@ -1778,10 +1814,11 @@ ${arr.join(', ')}`;
       const subMap = Object.fromEntries((subjects || []).map(s => [s.id, s]));
       const recMap = Object.fromEntries((stuRecords || []).map(r => [r.session_id, r]));
       const asgnSubMap = Object.fromEntries((stuSubs || []).map(x => [x.assignment_id, x]));
+      const conductedSessIds = new Set((allRecSessIds || []).filter(r => r.status === 'P' || r.status === 'OD').map(r => r.session_id));
 
       const mySessions = student.class_id
         ? (allSessions || [])
-            .filter(s => normalizeClassIds(s.class_id, s.class_ids).includes(student.class_id))
+            .filter(s => s.is_na !== true && conductedSessIds.has(s.id) && normalizeClassIds(s.class_id, s.class_ids).includes(student.class_id))
             .map(s => ({
               id: s.id,
               session_code: s.session_code,

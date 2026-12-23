@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v9",
-  "version": "9.10.0",
-  "description": "SmartQR Attendance v9.10 - Unified 3-Option Close Modal for Admin, Faculty & CR + Auto-Timeout Warning with Admin-Customizable Extend Minutes (Default 2m) & Silent Auto-Close",
+  "version": "9.11.0",
+  "description": "SmartQR Attendance v9.11 - Strict Merged-Class & NA Attendance Math, Mark All NA, Faculty GPS OFF Fix, Clean QR + Session Settings Modal, Restored Headcount Box, Live 30s Device Requests Beside QR, and Class Names on Dashboard Chart",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"
