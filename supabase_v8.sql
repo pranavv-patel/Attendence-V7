@@ -1097,3 +1097,47 @@ BEGIN
   RETURN jsonb_build_object('ok', TRUE);
 END;
 $$;
+
+-- ================= v9.12 UPGRADES =================
+-- 1. Draft / Active / Archived Semester Lifecycle on class_semesters
+ALTER TABLE class_semesters
+  ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'ACTIVE';
+
+UPDATE class_semesters
+SET status = CASE WHEN is_active THEN 'ACTIVE' ELSE 'ARCHIVED' END
+WHERE status IS NULL OR status = '';
+
+-- 2. MIS Per-Class Subject-Faculty Allocation Table
+CREATE TABLE IF NOT EXISTS class_subject_faculty (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  class_id UUID NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  semester_id UUID REFERENCES class_semesters(id) ON DELETE CASCADE,
+  subject_id UUID NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+  faculty_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  faculty_ids UUID[] DEFAULT ARRAY[]::UUID[],
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+ALTER TABLE class_subject_faculty ENABLE ROW LEVEL SECURITY;
+GRANT ALL PRIVILEGES ON TABLE class_subject_faculty TO service_role;
+CREATE INDEX IF NOT EXISTS idx_csf_cls_sem_sub ON class_subject_faculty (class_id, semester_id, subject_id);
+
+-- 3. One-Time Safe Auto-Migration from existing timetable_slots (Zero Data Loss)
+INSERT INTO class_subject_faculty (class_id, semester_id, subject_id, faculty_id, faculty_ids)
+SELECT DISTINCT
+  ts.class_id,
+  ts.semester_id,
+  ts.subject_id,
+  ts.faculty_id,
+  COALESCE(NULLIF(ts.faculty_ids, ARRAY[]::UUID[]), ARRAY[ts.faculty_id])
+FROM timetable_slots ts
+WHERE ts.is_current = TRUE
+  AND ts.class_id IS NOT NULL
+  AND ts.subject_id IS NOT NULL
+  AND ts.faculty_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM class_subject_faculty csf
+    WHERE csf.class_id = ts.class_id
+      AND csf.subject_id = ts.subject_id
+      AND COALESCE(csf.semester_id::TEXT, '') = COALESCE(ts.semester_id::TEXT, '')
+  );

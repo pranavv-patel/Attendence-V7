@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v9.11</title>
+<title>SmartQR Attendance v9.12</title>
 <link rel="icon" type="image/png" href="assets/logo.png">
 <link rel="apple-touch-icon" href="assets/logo.png">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -587,7 +587,6 @@
         <button type="button" class="menu-toggle" onclick="document.getElementById('fac-sidebar').classList.toggle('open')">☰</button>
         <div class="page-title" id="fac-page-title">Live QR <span>& Roster</span></div>
         <div class="topbar-right">
-          <button type="button" id="btn-fac-sess-settings" onclick="openFacultySessionSettings()" class="btn btn-primary hidden">⚙ Session Settings</button>
           <button type="button" class="btn btn-green" onclick="openFacultyExtraModal()">+ Extra / Proxy Lecture</button>
           <button type="button" class="btn btn-ghost" onclick="toggleTheme()" data-theme-btn>☀️ Light</button>
         </div>
@@ -605,15 +604,19 @@
           </div>
 
           <div id="fac-live-panel" class="hidden">
-            <div class="session-grid" id="fac-session-grid" style="grid-template-columns:minmax(320px, 440px) 1fr;">
-              <div class="qr-card" id="fac-qr-card">
+            <div class="session-grid" id="fac-session-grid" style="grid-template-columns:1fr 1fr;">
+              <div class="qr-card" id="fac-qr-card" style="display:flex;flex-direction:column;align-items:center;justify-content:center;">
                 <div style="display:flex;justify-content:center;gap:8px;align-items:center;">
                   <span class="pill green" id="fac-live-pill">LIVE</span>
                   <span id="fac-live-code" class="mono" style="font-size:0.76rem;color:var(--accent);"></span>
                 </div>
-                <h3 id="fac-live-title" style="margin-top:8px;font-size:0.95rem;"></h3>
-                <div id="fac-qr-box" class="qr-canvas"></div>
-                <div id="fac-qr-clock" class="mono" style="color:var(--green);font-size:0.86rem;">--:--:-- IST</div>
+                <h3 id="fac-live-title" style="margin-top:8px;font-size:1rem;"></h3>
+                <div id="fac-qr-box" class="qr-canvas" style="width:min(440px, 92%);height:auto;aspect-ratio:1;"></div>
+                <div id="fac-qr-clock" class="mono" style="color:var(--green);font-size:0.9rem;margin-bottom:14px;">--:--:-- IST</div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;width:min(440px, 92%);">
+                  <button type="button" onclick="openFacultySessionSettings()" class="btn btn-primary" style="padding:11px;">⚙ Session Settings</button>
+                  <button type="button" onclick="promptEndFacultySession()" class="btn btn-danger" style="padding:11px;">Close Session</button>
+                </div>
               </div>
 
               <div id="fac-right-col" style="display:flex;flex-direction:column;gap:16px;">
@@ -625,7 +628,7 @@
                     </div>
                     <button type="button" onclick="loadLiveSessionDeviceRequests(false)" class="btn btn-ghost" style="padding:6px 10px;font-size:0.74rem;">↻ Refresh</button>
                   </div>
-                  <div id="fac-live-dev-list" style="display:flex;flex-direction:column;gap:8px;max-height:260px;overflow-y:auto;">
+                  <div id="fac-live-dev-list" style="display:flex;flex-direction:column;gap:8px;max-height:460px;overflow-y:auto;">
                     <p style="color:var(--text-mute);font-size:0.8rem;">No pending device change requests.</p>
                   </div>
                 </div>
@@ -770,7 +773,7 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v9.11</small>
+          <small>Admin Console v9.12</small>
         </div>
       </div>
 
@@ -1048,10 +1051,12 @@
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                 <select id="matrix-class-select" onchange="onMatrixClassChange()" class="input-box" style="width:auto;"></select>
-                <select id="matrix-sem-select" onchange="renderTimetableMatrix()" class="input-box" style="width:auto;"></select>
+                <select id="matrix-sem-select" onchange="onMatrixSemChange()" class="input-box" style="width:auto;"></select>
+                <button type="button" id="btn-set-sem-active" onclick="activateSelectedSemester()" class="btn btn-green hidden">✓ Set as Active</button>
+                <button type="button" onclick="openClassAllocModal()" class="btn btn-ghost" style="border-color:var(--accent);color:var(--accent);">Allot Subjects &amp; Faculty</button>
                 <button type="button" onclick="openNewSemesterModal()" class="btn btn-amber">+ New Sem</button>
                 <button type="button" onclick="openTimetableModal()" class="btn btn-green">+ Add Lecture</button>
-                <button type="button" onclick="openModal('modal-bulk-tt')" class="btn btn-primary">⬆ Bulk Import Timetables (CSV)</button>
+                <button type="button" onclick="openModal('modal-bulk-tt')" class="btn btn-primary">⬆ Bulk Import CSV</button>
               </div>
             </div>
 
@@ -1459,7 +1464,7 @@
     <input type="hidden" id="tt-edit-slot-id">
     <div class="field">
       <label>Primary Class</label>
-      <select id="tt-primary-class" class="input-box"></select>
+      <select id="tt-primary-class" onchange="onTtPrimaryClassChange()" class="input-box"></select>
     </div>
     <div class="grid-3">
       <div class="field"><label>Day</label><select id="tt-day" class="input-box"><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option></select></div>
@@ -1467,7 +1472,7 @@
       <div class="field"><label>End Time</label><input id="tt-end" type="time" value="10:00" class="input-box"></div>
     </div>
     <div class="grid-2">
-      <div class="field"><label>Subject</label><select id="tt-subject" class="input-box"></select></div>
+      <div class="field"><label>Subject</label><select id="tt-subject" onchange="onTtSubjectChange()" class="input-box"></select><div id="tt-alloc-hint" style="font-size:0.68rem;color:var(--text-mute);margin-top:4px;"></div></div>
       <div class="field"><label>Faculty</label><select id="tt-faculty" class="input-box"></select></div>
     </div>
 
@@ -1673,21 +1678,55 @@
   </div>
 </div>
 
-<!-- Add New Semester Modal (Auto-Ends Old Semester) -->
+<!-- Add New Semester Modal (Draft or Activate Immediately) -->
 <div id="modal-new-sem" class="modal-overlay hidden">
-  <div class="modal-card" style="max-width:420px;">
+  <div class="modal-card" style="max-width:450px;">
     <div class="modal-head">
-      <h3>Start New Semester</h3>
+      <h3>Create New Semester</h3>
       <button type="button" class="btn btn-ghost" onclick="closeModal('modal-new-sem')">✕</button>
     </div>
-    <p style="font-size:0.76rem;color:var(--text-dim);margin-bottom:12px;">Starting a new semester automatically ends the previous active semester for this class (no end date needed).</p>
+    <p style="font-size:0.76rem;color:var(--text-dim);margin-bottom:12px;">Create as <strong>DRAFT</strong> to build subjects &amp; timetable in advance without disrupting live classes, then click <strong>✓ Set as Active</strong> when ready.</p>
     <div class="field">
-      <label>Select Classes (Tick 1 or Multiple Classes to Roll Over Together)</label>
-      <div id="ns-classes-box" class="perm-grid" style="max-height:160px;overflow-y:auto;margin-bottom:0;"></div>
+      <label>Select Classes (Tick 1 or Multiple Classes)</label>
+      <div id="ns-classes-box" class="perm-grid" style="max-height:150px;overflow-y:auto;margin-bottom:0;"></div>
     </div>
     <div class="field"><label>Semester Name</label><input id="ns-name" placeholder="e.g. Sem 4 (Jan 2027)" class="input-box"></div>
-    <div class="field"><label>Start Date</label><input id="ns-start" type="date" class="input-box"></div>
-    <button type="button" onclick="saveNewSemester()" class="btn btn-primary btn-full">Start Semester</button>
+    <div class="grid-2">
+      <div class="field"><label>Start Date</label><input id="ns-start" type="date" class="input-box"></div>
+      <div class="field"><label>Launch Mode</label>
+        <select id="ns-status" class="input-box">
+          <option value="DRAFT">Save as DRAFT (Safe)</option>
+          <option value="ACTIVE">Activate Immediately</option>
+        </select>
+      </div>
+    </div>
+    <button type="button" onclick="saveNewSemester()" class="btn btn-primary btn-full">Create Semester</button>
+  </div>
+</div>
+
+<!-- MIS Class Subject-Faculty Allocation Modal -->
+<div id="modal-class-alloc" class="modal-overlay hidden">
+  <div class="modal-card" style="max-width:620px;width:94vw;">
+    <div class="modal-head">
+      <div>
+        <h3>Allot Subjects &amp; Faculty</h3>
+        <div id="ca-sub" style="font-size:0.74rem;color:var(--text-mute);"></div>
+      </div>
+      <button type="button" class="btn btn-ghost" onclick="closeModal('modal-class-alloc')">✕</button>
+    </div>
+    <p style="font-size:0.76rem;color:var(--text-dim);margin-bottom:12px;">Assign which Master Subjects belong to this class &amp; semester, along with the specific faculty teaching it for <strong>this class</strong>.</p>
+    <div class="grid-2" style="margin-bottom:10px;">
+      <div class="field" style="margin:0;"><label>Subject</label><select id="ca-subject" class="input-box"></select></div>
+      <div class="field" style="margin:0;"><label>Primary Faculty</label><select id="ca-faculty" class="input-box"></select></div>
+    </div>
+    <div class="field" style="margin-bottom:12px;">
+      <label>Co-Faculty (Optional — Hold Ctrl/Cmd to add multiple)</label>
+      <select id="ca-cofac" multiple size="2" class="input-box"></select>
+    </div>
+    <button type="button" onclick="saveClassAllocation()" class="btn btn-primary btn-full" style="margin-bottom:16px;">+ Save Allocation</button>
+
+    <div style="font-size:0.7rem;font-weight:700;text-transform:uppercase;color:var(--accent);margin-bottom:8px;">Allotted Subjects for This Class &amp; Semester</div>
+    <div id="ca-list" style="display:flex;flex-direction:column;gap:8px;max-height:260px;overflow-y:auto;"></div>
   </div>
 </div>
 
@@ -1749,6 +1788,6 @@
   </div>
 </div>
 
-<script src="js/app.js?v=9.11"></script>
+<script src="js/app.js?v=9.12"></script>
 </body>
 </html>

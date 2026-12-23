@@ -312,6 +312,13 @@ async function nextSessionCode(dateStr) {
   return typeof code === 'string' ? code : `SES-${Date.now()}`;
 }
 
+
+function isSlotInActiveSemester(slot, activeSemIdSet) {
+  const sIds = normalizeClassIds(slot.semester_id, slot.semester_ids);
+  if (!sIds.length) return true; // Legacy untagged slot
+  return sIds.some(id => activeSemIdSet.has(id));
+}
+
 function normalizeClassIds(primaryClassId, rawClassIds) {
   const list = Array.isArray(rawClassIds) ? rawClassIds : [];
   const combined = [primaryClassId, ...list].map(x => cleanNullableText(x)).filter(Boolean);
@@ -723,12 +730,15 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       }
 
       const ist = getISTClock();
-      const [slots, classes, subjects, todaySessions] = await Promise.all([
+      const [slotsRaw, classes, subjects, todaySessions, activeSems] = await Promise.all([
         sbFetch(`timetable_slots?day_of_week=eq.${ist.dayOfWeek}&is_current=eq.true&order=start_time.asc&select=*,subjects(id,name,code)`),
         sbFetch('classes?select=id,name,code'),
         sbFetch('subjects?select=id,name,code'),
-        sbFetch(`attendance_sessions?session_date=eq.${ist.dateStr}&order=created_at.desc&select=*,subjects(id,name,code)`)
+        sbFetch(`attendance_sessions?session_date=eq.${ist.dateStr}&order=created_at.desc&select=*,subjects(id,name,code)`),
+        sbFetch('class_semesters?is_active=eq.true&select=id').catch(() => [])
       ]);
+      const activeSemSet = new Set((activeSems || []).map(s => s.id));
+      const slots = (slotsRaw || []).filter(sl => isSlotInActiveSemester(sl, activeSemSet));
 
       const clsMap = Object.fromEntries((classes || []).map(c => [c.id, c]));
       const subMap = Object.fromEntries((subjects || []).map(s => [s.id, s]));
@@ -922,12 +932,15 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
       const yestDow = yestDate.getDay();
       const yestStr = fmtDate(yestDate);
 
-      const [slotsRaw, classes, subjects] = await Promise.all([
+      const [slotsRaw, classes, subjects, activeSems] = await Promise.all([
         sbFetch(`timetable_slots?is_current=eq.true&day_of_week=in.(${todayDow},${yestDow})&order=start_time.asc&select=*`),
         sbFetch('classes?order=name.asc&select=id,name,code,semester'),
-        sbFetch('subjects?order=name.asc&select=id,name,code')
+        sbFetch('subjects?order=name.asc&select=id,name,code'),
+        sbFetch('class_semesters?is_active=eq.true&select=id').catch(() => [])
       ]);
+      const activeSemSet = new Set((activeSems || []).map(s => s.id));
       const slots = (slotsRaw || []).filter(sl => {
+        if (!isSlotInActiveSemester(sl, activeSemSet)) return false;
         const fIds = normalizeClassIds(sl.faculty_id, sl.faculty_ids);
         return fIds.includes(sess.id);
       });
@@ -1370,16 +1383,19 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
     if (action === 'faculty_assignments') {
       const sess = requireRole(req, res, ['faculty', 'admin']);
       if (!sess) return;
-      const [asgns, classes, subjects, subs, allSlots] = await Promise.all([
+      const [asgns, classes, subjects, subs, allSlotsRaw, activeSems] = await Promise.all([
         sbFetch(`assignments?faculty_id=eq.${sess.id}&order=created_at.desc&select=*`),
         sbFetch('classes?order=name.asc&select=id,name,code'),
         sbFetch('subjects?order=name.asc&select=id,name,code'),
         sbFetch('assignment_submissions?submitted=eq.true&select=assignment_id,student_id'),
-        sbFetch('timetable_slots?is_current=eq.true&select=class_id,class_ids,subject_id,faculty_id,faculty_ids')
+        sbFetch('timetable_slots?is_current=eq.true&select=class_id,class_ids,subject_id,faculty_id,faculty_ids,semester_id,semester_ids'),
+        sbFetch('class_semesters?is_active=eq.true&select=id').catch(() => [])
       ]);
+      const activeSemSet = new Set((activeSems || []).map(s => s.id));
+      const allSlots = (allSlotsRaw || []).filter(sl => isSlotInActiveSemester(sl, activeSemSet));
       const mySlots = sess.role === 'admin'
-        ? (allSlots || [])
-        : (allSlots || []).filter(sl => normalizeClassIds(sl.faculty_id, sl.faculty_ids).includes(sess.id));
+        ? allSlots
+        : allSlots.filter(sl => normalizeClassIds(sl.faculty_id, sl.faculty_ids).includes(sess.id));
       const allowedPairs = [];
       const pairSet = new Set();
       for (const sl of mySlots) {
@@ -1511,7 +1527,11 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
     if (action === 'faculty_delete_assignment') {
       const sess = requireRole(req, res, ['faculty', 'admin']);
       if (!sess) return;
-      await sbFetch(`assignments?id=eq.${body.assignment_id}`, { method: 'DELETE' });
+      const asgnId = cleanNullableText(body.assignment_id);
+      if (!asgnId) return res.status(400).json({ ok: false, error: 'Missing assignment_id.' });
+      await sbFetch(`assignment_submissions?assignment_id=eq.${asgnId}`, { method: 'DELETE', prefer: 'return=minimal' }).catch(() => {});
+      await sbFetch(`assignments?id=eq.${asgnId}`, { method: 'DELETE', prefer: 'return=minimal' });
+      await logAudit('ASSIGNMENT_DELETED', sess.id, `Deleted assignment ${asgnId} and all linked submissions`);
       return res.json({ ok: true });
     }
 
@@ -1869,12 +1889,13 @@ ${arr.join(', ')}`;
     if (action === 'admin_tab_academics') {
       const admin = await requireAdminPerm(req, res, null);
       if (!admin) return;
-      const [classes, subjects, slots, faculty, semesters] = await Promise.all([
+      const [classes, subjects, slots, faculty, semesters, allocationsRaw] = await Promise.all([
         sbFetch('classes?order=name.asc&select=*'),
         sbFetch('subjects?order=name.asc&select=*'),
         sbFetch('timetable_slots?order=version_no.desc,day_of_week.asc,start_time.asc&select=*'),
         sbFetch('users?role=eq.faculty&order=full_name.asc&select=id,faculty_code,full_name,email'),
-        sbFetch('class_semesters?order=is_active.desc,start_date.desc&select=*').catch(() => [])
+        sbFetch('class_semesters?order=is_active.desc,start_date.desc&select=*').catch(() => []),
+        sbFetch('class_subject_faculty?order=created_at.asc&select=*').catch(() => [])
       ]);
 
       const clsMap = Object.fromEntries((classes || []).map(c => [c.id, c]));
@@ -1898,13 +1919,32 @@ ${arr.join(', ')}`;
         };
       });
 
+      const enrichedAllocations = (allocationsRaw || []).map(al => {
+        const fIds = normalizeClassIds(al.faculty_id, al.faculty_ids);
+        return {
+          ...al,
+          class_name: clsMap[al.class_id]?.name || 'Class',
+          class_code: clsMap[al.class_id]?.code || '',
+          subject_name: subMap[al.subject_id]?.name || 'Subject',
+          subject_code: subMap[al.subject_id]?.code || '',
+          faculty_ids: fIds,
+          faculty_name: fIds.map(id => facMap[id]?.full_name || 'Faculty').join(', ')
+        };
+      });
+
+      const normalizedSems = (semesters || []).map(s => ({
+        ...s,
+        status: s.status || (s.is_active ? 'ACTIVE' : 'ARCHIVED')
+      }));
+
       return res.json({
         ok: true,
         classes: classes || [],
         subjects: subjects || [],
         slots: enrichedSlots,
         faculty: faculty || [],
-        semesters: semesters || []
+        semesters: normalizedSems,
+        allocations: enrichedAllocations
       });
     }
 
@@ -2125,13 +2165,14 @@ ${arr.join(', ')}`;
       }
     }
 
-    // Create Semester for 1 or Multiple Classes (Auto-ends previous active semesters)
+    // Create Semester for 1 or Multiple Classes (Supports DRAFT or ACTIVE lifecycle)
     if (action === 'admin_create_semester') {
       const admin = await requireAdminPerm(req, res, 'manage_timetable');
       if (!admin) return;
       const targetClassIds = normalizeClassIds(body.class_id, body.class_ids);
       const semName = cleanNullableText(body.sem_name);
       const startDate = cleanNullableText(body.start_date) || getISTClock().dateStr;
+      const reqStatus = String(body.status || 'DRAFT').toUpperCase() === 'ACTIVE' ? 'ACTIVE' : 'DRAFT';
       if (!targetClassIds.length || !semName) {
         return res.status(400).json({ ok: false, error: 'Select at least one class and enter Semester name.' });
       }
@@ -2141,30 +2182,33 @@ ${arr.join(', ')}`;
 
       const createdSems = [];
       for (const classId of targetClassIds) {
-        const activeSems = await sbFetch(`class_semesters?class_id=eq.${classId}&is_active=eq.true&select=id`);
-        if (activeSems && activeSems.length) {
-          await sbFetch(`class_semesters?class_id=eq.${classId}&is_active=eq.true`, {
-            method: 'PATCH',
-            body: JSON.stringify({ is_active: false, end_date: prevEnd })
-          });
-        }
-        const legacySlots = await sbFetch(`timetable_slots?class_id=eq.${classId}&semester_id=is.null&select=id`);
-        if (legacySlots && legacySlots.length) {
-          const prevSemRows = await sbFetch('class_semesters', {
-            method: 'POST',
-            body: JSON.stringify({
-              class_id: classId,
-              sem_name: 'Previous Sem (Archived)',
-              start_date: prevEnd,
-              end_date: prevEnd,
-              is_active: false
-            })
-          });
-          if (prevSemRows?.[0]?.id) {
-            await sbFetch(`timetable_slots?class_id=eq.${classId}&semester_id=is.null`, {
+        if (reqStatus === 'ACTIVE') {
+          const activeSems = await sbFetch(`class_semesters?class_id=eq.${classId}&is_active=eq.true&select=id`);
+          if (activeSems && activeSems.length) {
+            await sbFetch(`class_semesters?class_id=eq.${classId}&is_active=eq.true`, {
               method: 'PATCH',
-              body: JSON.stringify({ semester_id: prevSemRows[0].id, semester_ids: [prevSemRows[0].id] })
+              body: JSON.stringify({ is_active: false, status: 'ARCHIVED', end_date: prevEnd })
             });
+          }
+          const legacySlots = await sbFetch(`timetable_slots?class_id=eq.${classId}&semester_id=is.null&select=id`);
+          if (legacySlots && legacySlots.length) {
+            const prevSemRows = await sbFetch('class_semesters', {
+              method: 'POST',
+              body: JSON.stringify({
+                class_id: classId,
+                sem_name: 'Previous Sem (Archived)',
+                start_date: prevEnd,
+                end_date: prevEnd,
+                is_active: false,
+                status: 'ARCHIVED'
+              })
+            });
+            if (prevSemRows?.[0]?.id) {
+              await sbFetch(`timetable_slots?class_id=eq.${classId}&semester_id=is.null`, {
+                method: 'PATCH',
+                body: JSON.stringify({ semester_id: prevSemRows[0].id, semester_ids: [prevSemRows[0].id] })
+              });
+            }
           }
         }
 
@@ -2175,13 +2219,94 @@ ${arr.join(', ')}`;
             sem_name: semName,
             start_date: startDate,
             end_date: null,
-            is_active: true
+            is_active: reqStatus === 'ACTIVE',
+            status: reqStatus
           })
         });
         if (created?.[0]) createdSems.push(created[0]);
       }
-      await logAudit('SEMESTER_CREATED', admin.id, `Started ${semName} (${startDate}) for ${targetClassIds.length} class(es)`);
-      return res.json({ ok: true, semesters: createdSems, count: createdSems.length });
+      await logAudit('SEMESTER_CREATED', admin.id, `Created ${reqStatus} semester ${semName} (${startDate}) for ${targetClassIds.length} class(es)`);
+      return res.json({ ok: true, semesters: createdSems, count: createdSems.length, status: reqStatus });
+    }
+
+    // 1-Click Set as Active Semester (archives currently active sem for that class & activates selected DRAFT or ARCHIVED sem)
+    if (action === 'admin_activate_semester') {
+      const admin = await requireAdminPerm(req, res, 'manage_timetable');
+      if (!admin) return;
+      const semId = cleanNullableText(body.semester_id);
+      if (!semId) return res.status(400).json({ ok: false, error: 'Missing semester_id.' });
+      const rows = await sbFetch(`class_semesters?id=eq.${semId}&select=*`);
+      const target = rows?.[0];
+      if (!target) return res.status(404).json({ ok: false, error: 'Semester not found.' });
+
+      const todayStr = getISTClock().dateStr;
+      // Archive any currently active semester for this class
+      await sbFetch(`class_semesters?class_id=eq.${target.class_id}&is_active=eq.true&id=neq.${semId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: false, status: 'ARCHIVED', end_date: todayStr })
+      });
+      // Also archive any legacy untagged slots on first activation if needed
+      const legacySlots = await sbFetch(`timetable_slots?class_id=eq.${target.class_id}&semester_id=is.null&select=id`);
+      if (legacySlots && legacySlots.length) {
+        const prevSemRows = await sbFetch('class_semesters', {
+          method: 'POST',
+          body: JSON.stringify({
+            class_id: target.class_id,
+            sem_name: 'Previous Sem (Archived)',
+            start_date: todayStr,
+            end_date: todayStr,
+            is_active: false,
+            status: 'ARCHIVED'
+          })
+        });
+        if (prevSemRows?.[0]?.id) {
+          await sbFetch(`timetable_slots?class_id=eq.${target.class_id}&semester_id=is.null`, {
+            method: 'PATCH',
+            body: JSON.stringify({ semester_id: prevSemRows[0].id, semester_ids: [prevSemRows[0].id] })
+          });
+        }
+      }
+      // Activate the target semester
+      await sbFetch(`class_semesters?id=eq.${semId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: true, status: 'ACTIVE', end_date: null })
+      });
+      await logAudit('SEMESTER_ACTIVATED', admin.id, `Activated semester ${target.sem_name} for class ${target.class_id}`);
+      return res.json({ ok: true });
+    }
+
+    // MIS Per-Class Subject-Faculty Allocation (Save / Upsert)
+    if (action === 'admin_save_allocation') {
+      const admin = await requireAdminPerm(req, res, 'manage_timetable');
+      if (!admin) return;
+      const classId = cleanNullableText(body.class_id);
+      const semesterId = cleanNullableText(body.semester_id);
+      const subjectId = cleanNullableText(body.subject_id);
+      const facultyIds = normalizeClassIds(body.faculty_id, body.faculty_ids);
+      const facultyId = facultyIds[0] || null;
+      if (!classId || !subjectId || !facultyId) {
+        return res.status(400).json({ ok: false, error: 'Select Class, Subject, and Faculty.' });
+      }
+      const semFilter = semesterId ? `&semester_id=eq.${semesterId}` : '&semester_id=is.null';
+      const existing = await sbFetch(`class_subject_faculty?class_id=eq.${classId}&subject_id=eq.${subjectId}${semFilter}&limit=1&select=id`);
+      if (existing && existing[0]) {
+        await sbFetch(`class_subject_faculty?id=eq.${existing[0].id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ faculty_id: facultyId, faculty_ids: facultyIds })
+        });
+      } else {
+        await sbFetch('class_subject_faculty', {
+          method: 'POST',
+          body: JSON.stringify({
+            class_id: classId,
+            semester_id: semesterId,
+            subject_id: subjectId,
+            faculty_id: facultyId,
+            faculty_ids: facultyIds
+          })
+        });
+      }
+      return res.json({ ok: true });
     }
 
     // Save Timetable Slot (supports merged classes & versioned history without altering past sessions)
@@ -2372,6 +2497,16 @@ ${arr.join(', ')}`;
             effective_from: ist.dateStr
           })
         });
+        // Auto-sync into class_subject_faculty for each class in the row
+        for (const cid of uniqueCIds) {
+          const exAl = await sbFetch(`class_subject_faculty?class_id=eq.${cid}&subject_id=eq.${sId}&semester_id=is.null&limit=1&select=id`).catch(() => []);
+          if (!exAl || !exAl.length) {
+            await sbFetch('class_subject_faculty', {
+              method: 'POST',
+              body: JSON.stringify({ class_id: cid, semester_id: null, subject_id: sId, faculty_id: fId, faculty_ids: [fId] })
+            }).catch(() => {});
+          }
+        }
         imported++;
       }
 
@@ -2559,7 +2694,8 @@ ${arr.join(', ')}`;
         users: 'manage_users',
         classes: 'manage_academics',
         subjects: 'manage_academics',
-        timetable_slots: 'manage_timetable'
+        timetable_slots: 'manage_timetable',
+        class_subject_faculty: 'manage_timetable'
       };
       const admin = await requireAdminPerm(req, res, permMap[table] || 'manage_settings');
       if (!admin) return;

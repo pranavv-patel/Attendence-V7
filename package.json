@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v9",
-  "version": "9.11.0",
-  "description": "SmartQR Attendance v9.11 - Strict Merged-Class & NA Attendance Math, Mark All NA, Faculty GPS OFF Fix, Clean QR + Session Settings Modal, Restored Headcount Box, Live 30s Device Requests Beside QR, and Class Names on Dashboard Chart",
+  "version": "9.12.0",
+  "description": "SmartQR Attendance v9.12 - 50/50 Live QR & Requests Split, Session Settings & Close Buttons Below QR, Assignment Hard Delete Sync, MIS Per-Class Subject-Faculty Allocation, and Draft/Active Semester Lifecycle with 1-Click Set as Active",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"

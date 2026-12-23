@@ -19,7 +19,7 @@ const LOADED_TABS = {
   admDashboard: false, admUsers: false, admAcademics: false, admSessions: false, admDevices: false, admExport: false
 };
 
-const ADM_STATE = { breakdown: [], users: [], classes: [], subjects: [], slots: [], faculty: [], semesters: [], sessions: [], students: [], records: [], deviceReqs: [], logs: [] };
+const ADM_STATE = { breakdown: [], users: [], classes: [], subjects: [], slots: [], faculty: [], semesters: [], allocations: [], sessions: [], students: [], records: [], deviceReqs: [], logs: [] };
 const FAC_STATE = { slots: [], classes: [], subjects: [], sessions: [], liveSession: null, roster: [], qrCount: 0 };
 const CR_STATE = { lectures: [], liveSession: null, roster: [], qrCount: 0 };
 
@@ -568,6 +568,16 @@ async function loadStudentAssignments(force = false) {
   LOADED_TABS.stuAsgn = true;
   STU_ASGN.list = res.assignments || [];
   STU_ASGN.todayDate = res.today_date || new Date().toISOString().slice(0, 10);
+  // Prune any deleted assignment IDs from local 'form opened' cache
+  try {
+    const validIds = new Set(STU_ASGN.list.map(x => x.id));
+    const opened = JSON.parse(localStorage.getItem('sqr_asgn_opened') || '{}');
+    let changed = false;
+    for (const k of Object.keys(opened)) {
+      if (!validIds.has(k)) { delete opened[k]; changed = true; }
+    }
+    if (changed) localStorage.setItem('sqr_asgn_opened', JSON.stringify(opened));
+  } catch {}
   renderStudentAssignments();
 }
 
@@ -1401,7 +1411,7 @@ async function renderCurrentZeroApiQr(mode, force = false) {
   const projOpen = !document.getElementById('modal-projector').classList.contains('hidden');
   if (!force && LAST_RENDERED_NONCE === `${s.id}:${token}`) return;
   LAST_RENDERED_NONCE = `${s.id}:${token}`;
-  renderQrElement(mode === 'cr' ? 'cr-qr-box' : 'fac-qr-box', s.id, token);
+  renderQrElement(mode === 'cr' ? 'cr-qr-box' : 'fac-qr-box', s.id, token, mode === 'fac' ? 420 : 340);
   if (projOpen) {
     renderQrElement('proj-qr-box', s.id, token, 460);
   }
@@ -1562,7 +1572,7 @@ async function refreshSessionMonitorData(sessionId, mode) {
     }
     if (LAST_RENDERED_NONCE !== `${s.id}:${s.current_nonce}`) {
       LAST_RENDERED_NONCE = `${s.id}:${s.current_nonce}`;
-      renderQrElement('fac-qr-box', s.id, s.current_nonce);
+      renderQrElement('fac-qr-box', s.id, s.current_nonce, 420);
     }
     const facSig = roster.map(r => `${r.id}:${r.status}:${r.marked_via || ''}`).join('|');
     if (facSig !== LAST_FAC_ROSTER_SIG) {
@@ -2425,7 +2435,7 @@ async function loadAdminAcademics(force = false) {
   if (!res.ok) return toast(res.error, true);
   LOADED_TABS.admAcademics = true;
   ADM_STATE.classes = res.classes || []; ADM_STATE.subjects = res.subjects || [];
-  ADM_STATE.slots = res.slots || []; ADM_STATE.faculty = res.faculty || []; ADM_STATE.semesters = res.semesters || [];
+  ADM_STATE.slots = res.slots || []; ADM_STATE.faculty = res.faculty || []; ADM_STATE.semesters = res.semesters || []; ADM_STATE.allocations = res.allocations || [];
 
   const cBadge = document.getElementById('adm-cls-count-badge'); if (cBadge) cBadge.textContent = ADM_STATE.classes.length;
   const sBadge = document.getElementById('adm-sub-count-badge'); if (sBadge) sBadge.textContent = ADM_STATE.subjects.length;
@@ -2468,6 +2478,139 @@ async function createAdminSubject() {
   toast(`Subject created (${res.row?.code || 'Auto'})!`); await loadAdminAcademics(true);
 }
 
+
+function getClassSemAllocations(classId, semId) {
+  return (ADM_STATE.allocations || []).filter(a =>
+    a.class_id === classId && String(a.semester_id || '') === String(semId || '')
+  );
+}
+
+function updateSetActiveSemBtn() {
+  const semId = document.getElementById('matrix-sem-select')?.value || '';
+  const semObj = (ADM_STATE.semesters || []).find(s => s.id === semId);
+  const btn = document.getElementById('btn-set-sem-active');
+  if (!btn) return;
+  if (semObj && !semObj.is_active) {
+    btn.classList.remove('hidden');
+    btn.textContent = semObj.status === 'ARCHIVED' ? '✓ Restore as Active' : '✓ Set as Active';
+  } else {
+    btn.classList.add('hidden');
+  }
+}
+
+function onMatrixSemChange() {
+  updateSetActiveSemBtn();
+  renderTimetableMatrix();
+}
+
+async function activateSelectedSemester() {
+  const semId = document.getElementById('matrix-sem-select')?.value || '';
+  const semObj = (ADM_STATE.semesters || []).find(s => s.id === semId);
+  if (!semObj) return;
+  if (!confirm(`Set "${semObj.sem_name}" as ACTIVE? This will make its timetable live for Faculty & CRs and archive the previous active semester.`)) return;
+  const r = await api('admin_activate_semester', { semester_id: semId });
+  if (!r.ok) return toast(r.error, true);
+  toast(`"${semObj.sem_name}" is now ACTIVE!`);
+  await loadAdminAcademics(true);
+}
+
+function openClassAllocModal() {
+  const clsId = document.getElementById('matrix-class-select')?.value;
+  if (!clsId) return toast('Create and select a class first.', true);
+  const semId = document.getElementById('matrix-sem-select')?.value || '';
+  const clsObj = (ADM_STATE.classes || []).find(c => c.id === clsId);
+  const semObj = (ADM_STATE.semesters || []).find(s => s.id === semId);
+  document.getElementById('ca-sub').textContent = `${clsObj ? clsObj.name + ' (' + clsObj.code + ')' : 'Class'} · ${semObj ? semObj.sem_name + ' [' + (semObj.status || (semObj.is_active ? 'ACTIVE' : 'ARCHIVED')) + ']' : 'Default Sem'}`;
+  document.getElementById('ca-subject').innerHTML = (ADM_STATE.subjects || []).map(s => `<option value="${s.id}">${escapeHtmlSafe(s.name)} (${escapeHtmlSafe(s.code)})</option>`).join('');
+  const facOpts = (ADM_STATE.faculty || []).map(f => `<option value="${f.id}">${f.faculty_code ? '[' + escapeHtmlSafe(f.faculty_code) + '] ' : ''}${escapeHtmlSafe(f.full_name)}</option>`).join('');
+  document.getElementById('ca-faculty').innerHTML = facOpts;
+  document.getElementById('ca-cofac').innerHTML = facOpts;
+  document.getElementById('ca-cofac').selectedIndex = -1;
+  renderClassAllocList();
+  openModal('modal-class-alloc');
+}
+
+function renderClassAllocList() {
+  const clsId = document.getElementById('matrix-class-select')?.value;
+  const semId = document.getElementById('matrix-sem-select')?.value || '';
+  const list = getClassSemAllocations(clsId, semId);
+  const box = document.getElementById('ca-list');
+  if (!box) return;
+  box.innerHTML = list.length ? list.map(a => `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;background:var(--bg-3);border:1px solid var(--border);">
+      <div>
+        <div style="font-weight:700;font-size:0.82rem;">${escapeHtmlSafe(a.subject_name)} <span class="mono" style="color:var(--accent);">(${escapeHtmlSafe(a.subject_code)})</span></div>
+        <div style="font-size:0.74rem;color:var(--text-dim);">Faculty: <strong>${escapeHtmlSafe(a.faculty_name)}</strong></div>
+      </div>
+      <button type="button" onclick="deleteClassAllocation('${a.id}')" class="btn btn-danger" style="padding:5px 10px;font-size:0.74rem;">Remove</button>
+    </div>
+  `).join('') : '<p style="color:var(--text-mute);font-size:0.8rem;">No subjects allotted to this class &amp; semester yet. Add above to filter your Timetable dropdowns.</p>';
+}
+
+async function saveClassAllocation() {
+  const class_id = document.getElementById('matrix-class-select')?.value;
+  const semester_id = document.getElementById('matrix-sem-select')?.value || null;
+  const subject_id = document.getElementById('ca-subject').value;
+  const faculty_id = document.getElementById('ca-faculty').value;
+  const coFacs = [...document.getElementById('ca-cofac').selectedOptions].map(o => o.value).filter(Boolean);
+  const faculty_ids = [...new Set([faculty_id, ...coFacs].filter(Boolean))];
+  if (!class_id || !subject_id || !faculty_id) return toast('Select Subject and Faculty.', true);
+  const r = await api('admin_save_allocation', { class_id, semester_id, subject_id, faculty_id, faculty_ids });
+  if (!r.ok) return toast(r.error, true);
+  toast('Subject & Faculty allotted!');
+  await loadAdminAcademics(true);
+  renderClassAllocList();
+}
+
+async function deleteClassAllocation(id) {
+  const r = await api('admin_delete_entity', { table: 'class_subject_faculty', id });
+  if (!r.ok) return toast(r.error, true);
+  toast('Allocation removed.');
+  await loadAdminAcademics(true);
+  renderClassAllocList();
+}
+
+function populateTtSubjectsForClass(classId, semId, preserveSubId = '') {
+  const allocs = getClassSemAllocations(classId, semId);
+  const subSel = document.getElementById('tt-subject');
+  const hint = document.getElementById('tt-alloc-hint');
+  if (allocs.length > 0) {
+    const allocSubIds = new Set(allocs.map(a => a.subject_id));
+    const filtered = (ADM_STATE.subjects || []).filter(s => allocSubIds.has(s.id));
+    subSel.innerHTML = filtered.map(s => `<option value="${s.id}">${escapeHtmlSafe(s.name)} (${escapeHtmlSafe(s.code)})</option>`).join('');
+    if (hint) hint.textContent = `Showing ${filtered.length} allotted subject(s) for this class.`;
+  } else {
+    subSel.innerHTML = (ADM_STATE.subjects || []).map(s => `<option value="${s.id}">${escapeHtmlSafe(s.name)} (${escapeHtmlSafe(s.code)})</option>`).join('');
+    if (hint) hint.textContent = 'No class allocations yet — showing all Master Subjects.';
+  }
+  if (preserveSubId && [...subSel.options].some(o => o.value === preserveSubId)) {
+    subSel.value = preserveSubId;
+  }
+}
+
+function onTtPrimaryClassChange() {
+  const clsId = document.getElementById('tt-primary-class').value;
+  const semId = document.getElementById('matrix-sem-select')?.value || '';
+  populateTtSubjectsForClass(clsId, semId, '');
+  onTtSubjectChange();
+}
+
+function onTtSubjectChange() {
+  const clsId = document.getElementById('tt-primary-class').value;
+  const semId = document.getElementById('matrix-sem-select')?.value || '';
+  const subId = document.getElementById('tt-subject').value;
+  const match = getClassSemAllocations(clsId, semId).find(a => a.subject_id === subId);
+  if (match) {
+    document.getElementById('tt-faculty').value = match.faculty_id;
+    const extraFacs = (match.faculty_ids || []).filter(id => id !== match.faculty_id);
+    const cofacRows = document.getElementById('tt-cofac-rows');
+    cofacRows.innerHTML = '';
+    document.getElementById('tt-cofac-toggle').checked = extraFacs.length > 0;
+    document.getElementById('tt-cofac-area').classList.toggle('hidden', extraFacs.length === 0);
+    extraFacs.forEach(id => addTtCoFacRow(id));
+  }
+}
+
 function getMaxMergeClasses() { return Math.max(2, Number(SETTINGS.max_merge_classes) || 5); }
 
 function toggleTtMergeArea() {
@@ -2489,9 +2632,15 @@ function addTtMergeRow(selectedId = '') {
   const maxM = getMaxMergeClasses();
   const container = document.getElementById('tt-merge-rows');
   if (1 + container.children.length >= maxM) return toast(`Max ${maxM} merged classes reached.`, true);
+  const primaryCls = document.getElementById('tt-primary-class')?.value || '';
+  const subId = document.getElementById('tt-subject')?.value || '';
+  const allottedClassIds = new Set((ADM_STATE.allocations || []).filter(a => a.subject_id === subId).map(a => a.class_id));
+  const sortedClasses = [...(ADM_STATE.classes || [])]
+    .filter(c => c.id !== primaryCls || c.id === selectedId)
+    .sort((a, b) => (allottedClassIds.has(b.id) ? 1 : 0) - (allottedClassIds.has(a.id) ? 1 : 0));
   const row = document.createElement('div');
   row.style.cssText = 'display:flex;gap:6px;align-items:center;';
-  const opts = ADM_STATE.classes.map(c => `<option value="${c.id}" ${c.id === selectedId ? 'selected' : ''}>${c.name} (${c.code})</option>`).join('');
+  const opts = sortedClasses.map(c => `<option value="${c.id}" ${c.id === selectedId ? 'selected' : ''}>${escapeHtmlSafe(c.name)} (${escapeHtmlSafe(c.code)})${allottedClassIds.has(c.id) ? ' ★ Same Subject' : ''}</option>`).join('');
   row.innerHTML = `<select class="input-box tt-extra-cls-sel">${opts}</select><button type="button" onclick="this.parentElement.remove();updateTtMergeLimitHint();" class="btn btn-danger" style="padding:8px 10px;">✕</button>`;
   container.appendChild(row);
   updateTtMergeLimitHint();
@@ -2517,13 +2666,18 @@ function openTimetableModal(dayNum = 1, startStr = '09:00', endStr = '10:00', sl
   document.getElementById('tt-edit-slot-id').value = slotObj ? slotObj.id : '';
   document.getElementById('tt-modal-title').textContent = slotObj ? `Edit Lecture Slot (v${Number(slotObj.version_no || 1) + 1})` : 'Assign Lecture Slot';
   document.getElementById('tt-save-btn').textContent = slotObj ? `Update Slot (v${Number(slotObj.version_no || 1) + 1})` : 'Save Lecture Slot';
-  document.getElementById('tt-primary-class').value = slotObj ? slotObj.class_id : curClass;
+  const targetCls = slotObj ? slotObj.class_id : curClass;
+  const curSemId = document.getElementById('matrix-sem-select')?.value || '';
+  document.getElementById('tt-primary-class').value = targetCls;
   document.getElementById('tt-day').value = String(slotObj ? slotObj.day_of_week : dayNum);
   document.getElementById('tt-start').value = slotObj ? slotObj.start_time : startStr;
   document.getElementById('tt-end').value = slotObj ? slotObj.end_time : endStr;
+  populateTtSubjectsForClass(targetCls, curSemId, slotObj ? slotObj.subject_id : '');
   if (slotObj) {
     document.getElementById('tt-subject').value = slotObj.subject_id;
     document.getElementById('tt-faculty').value = slotObj.faculty_id;
+  } else {
+    onTtSubjectChange();
   }
   const mergeRows = document.getElementById('tt-merge-rows');
   mergeRows.innerHTML = '';
@@ -2571,14 +2725,25 @@ function populateMatrixSemDropdown() {
   const clsId = document.getElementById('matrix-class-select')?.value;
   const sSel = document.getElementById('matrix-sem-select');
   if (!sSel) return;
+  const prevSem = sSel.value;
   const sems = (ADM_STATE.semesters || []).filter(s => s.class_id === clsId);
   if (!sems.length) {
-    sSel.innerHTML = '<option value="">All / Default Sem</option>';
+    sSel.innerHTML = '<option value="">Default Sem</option>';
+    updateSetActiveSemBtn();
     return;
   }
-  sSel.innerHTML = sems.map(s => `<option value="${s.id}">${s.sem_name} (${s.is_active ? 'Active · From ' + s.start_date : s.start_date + ' to ' + (s.end_date || '-')})</option>`).join('') + '<option value="">All Semesters</option>';
-  const active = sems.find(s => s.is_active);
-  if (active) sSel.value = active.id;
+  sSel.innerHTML = sems.map(s => {
+    const st = s.status || (s.is_active ? 'ACTIVE' : 'ARCHIVED');
+    const detail = st === 'ACTIVE' ? `ACTIVE · From ${s.start_date}` : (st === 'DRAFT' ? `DRAFT · Starts ${s.start_date}` : `ARCHIVED · ${s.start_date} to ${s.end_date || '-'}`);
+    return `<option value="${s.id}">${escapeHtmlSafe(s.sem_name)} [${detail}]</option>`;
+  }).join('') + '<option value="">Legacy / Untagged</option>';
+  if (prevSem && sems.some(s => s.id === prevSem)) {
+    sSel.value = prevSem;
+  } else {
+    const active = sems.find(s => s.is_active);
+    if (active) sSel.value = active.id;
+  }
+  updateSetActiveSemBtn();
 }
 
 function onMatrixClassChange() {
@@ -2600,11 +2765,14 @@ async function saveNewSemester() {
   const class_ids = [...document.querySelectorAll('.ns-cls-chk:checked')].map(el => el.value);
   const sem_name = document.getElementById('ns-name').value.trim();
   const start_date = document.getElementById('ns-start').value;
+  const status = document.getElementById('ns-status')?.value || 'DRAFT';
   if (!class_ids.length || !sem_name) return toast('Select at least one class and enter Semester name.', true);
-  const res = await api('admin_create_semester', { class_ids, sem_name, start_date });
+  const res = await api('admin_create_semester', { class_ids, sem_name, start_date, status });
   if (!res.ok) return toast(res.error, true);
   closeModal('modal-new-sem');
-  toast(`Started ${sem_name} for ${class_ids.length} class(es)! Previous semesters archived.`);
+  toast(status === 'DRAFT'
+    ? `Saved DRAFT "${sem_name}" for ${class_ids.length} class(es)! Build timetable & click Set as Active when ready.`
+    : `Activated "${sem_name}" for ${class_ids.length} class(es)! Previous semesters archived.`);
   await loadAdminAcademics(true);
 }
 
@@ -2613,7 +2781,9 @@ function renderTimetableMatrix() {
   const days = [{ d: 1, l: 'Mon' }, { d: 2, l: 'Tue' }, { d: 3, l: 'Wed' }, { d: 4, l: 'Thu' }, { d: 5, l: 'Fri' }, { d: 6, l: 'Sat' }];
   const semId = document.getElementById('matrix-sem-select')?.value || '';
   const semObj = (ADM_STATE.semesters || []).find(s => s.id === semId);
-  const isArchived = semObj && semObj.is_active === false;
+  const semStatus = semObj ? (semObj.status || (semObj.is_active ? 'ACTIVE' : 'ARCHIVED')) : 'ACTIVE';
+  const isArchived = semObj && semStatus === 'ARCHIVED';
+  const isDraft = semObj && semStatus === 'DRAFT';
 
   // Strict semester isolation (supports merged classes via semester_ids[])
   const cur = (ADM_STATE.slots || []).filter(sl => {
@@ -2626,7 +2796,8 @@ function renderTimetableMatrix() {
   });
   // Dynamic real-time period rows: NO hardcoded empty hourly rows!
   const wins = [...new Set(cur.map(s => `${s.start_time}-${s.end_time}`))].sort();
-  document.getElementById('tt-matrix-head').innerHTML = `<tr><th>Time ${isArchived ? '<span class="pill amber">ARCHIVED</span>' : ''}</th>${days.map(x => `<th>${x.l}</th>`).join('')}</tr>`;
+  const headBadge = isArchived ? '<span class="pill amber">ARCHIVED</span>' : (isDraft ? '<span class="pill blue">DRAFT</span>' : '');
+  document.getElementById('tt-matrix-head').innerHTML = `<tr><th>Time ${headBadge}</th>${days.map(x => `<th>${x.l}</th>`).join('')}</tr>`;
   if (!wins.length) {
     document.getElementById('tt-matrix-body').innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text-mute);">No lectures scheduled in this semester yet. Click <strong>+ Add Lecture</strong> or <strong>Bulk Import Timetables</strong>.</td></tr>`;
     return;
