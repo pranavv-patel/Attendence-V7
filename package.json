@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v9",
-  "version": "9.13.0",
-  "description": "SmartQR Attendance v9.13 - Smart Main 1x Rear Camera Auto-Selection, 720p Continuous Autofocus, 1-Tap Switch Lens with LocalStorage Persistence, Assignment Error Resilience & Full Security Audit",
+  "version": "9.14.0",
+  "description": "SmartQR Attendance v9.14 - Camera Zoom Slider (keeping Front/Rear Lens Switcher & Continuous Autofocus) + Theme-Adaptive 6-Stage Student Scan Animation (40-50m Cosmetic Range, Zero Extra Load)",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"

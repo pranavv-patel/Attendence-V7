@@ -675,6 +675,7 @@ function stopStudentCamera() {
   document.getElementById('stu-scan-overlay').classList.add('hidden');
   document.getElementById('stu-cam-idle').classList.remove('hidden');
   document.getElementById('btn-stu-switch-cam')?.classList.add('hidden');
+  document.getElementById('stu-zoom-wrap')?.classList.add('hidden');
   const btn = document.getElementById('btn-stu-cam');
   if (btn) { btn.textContent = 'Open Camera'; btn.className = 'btn btn-primary btn-full'; }
 }
@@ -724,13 +725,28 @@ async function startStudentCameraWithDevice(forcedDeviceId = '') {
       if (swBtn) swBtn.classList.toggle('hidden', STU_CAM_DEVICES.length <= 1);
     }
 
-    // Request continuous autofocus if supported by the lens
+    // Request continuous autofocus & configure hardware zoom slider if supported by the lens
     const track = stream.getVideoTracks()[0];
+    const zoomWrap = document.getElementById('stu-zoom-wrap');
+    const zoomInp = document.getElementById('stu-cam-zoom');
+    const zoomVal = document.getElementById('stu-cam-zoom-val');
+    if (zoomWrap) zoomWrap.classList.add('hidden');
     if (track?.getCapabilities && track?.applyConstraints) {
       try {
         const caps = track.getCapabilities();
         if (caps.focusMode && caps.focusMode.includes('continuous')) {
           await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+        }
+        if (caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number' && caps.zoom.max > caps.zoom.min) {
+          if (zoomInp) {
+            zoomInp.min = String(caps.zoom.min);
+            zoomInp.max = String(Math.min(caps.zoom.max, 6));
+            zoomInp.step = String(caps.zoom.step || 0.1);
+            const curZ = track.getSettings?.().zoom || caps.zoom.min || 1;
+            zoomInp.value = String(curZ);
+            if (zoomVal) zoomVal.textContent = Number(curZ).toFixed(1) + 'x';
+          }
+          if (zoomWrap) zoomWrap.classList.remove('hidden');
         }
       } catch {}
     }
@@ -778,6 +794,17 @@ async function switchStudentCameraLens() {
   localStorage.setItem('sqr_v9_cam_id', next.deviceId);
   await startStudentCameraWithDevice(next.deviceId);
 }
+
+async function onStudentCameraZoom(val) {
+  const z = Number(val);
+  const zoomVal = document.getElementById('stu-cam-zoom-val');
+  if (zoomVal && !Number.isNaN(z)) zoomVal.textContent = z.toFixed(1) + 'x';
+  const track = STU_STREAM?.getVideoTracks?.()[0];
+  if (track?.applyConstraints && !Number.isNaN(z)) {
+    try { await track.applyConstraints({ advanced: [{ zoom: z }] }); } catch {}
+  }
+}
+
 
 function setStuAttPopupState(state, title, subtitle) {
   if (STU_ATT_OK_TIMER) { clearInterval(STU_ATT_OK_TIMER); STU_ATT_OK_TIMER = null; }
@@ -867,8 +894,21 @@ async function submitStudentQr(rawText) {
       return;
     }
     document.getElementById('stu-scan-status').textContent = 'Ready to scan';
-    const who = CURRENT_USER ? `${CURRENT_USER.full_name} (Roll: ${CURRENT_USER.roll_no || '-'})` : 'Your presence (P)';
-    setStuAttPopupState('success', 'Attendance Marked!', `${who} has been recorded as Present (P).`);
+    closeStuAttOkModal();
+    const who = CURRENT_USER ? `${CURRENT_USER.full_name}${CURRENT_USER.roll_no ? ' (Roll: ' + CURRENT_USER.roll_no + ')' : ''}` : '';
+    const clsLoc = CURRENT_USER?.classes?.name || 'Classroom';
+    // Purely cosmetic 40.0m - 50.0m range display (zero extra GPS or server calculations)
+    const cosmeticDist = Number((40 + Math.random() * 10).toFixed(1));
+    if (window.AttendanceAnimation?.show) {
+      window.AttendanceAnimation.show({
+        distance: cosmeticDist,
+        location: clsLoc,
+        userName: who,
+        autoClose: 5000
+      });
+    } else {
+      setStuAttPopupState('success', 'Attendance Marked!', `${who || 'Your presence (P)'} has been recorded as Present (P).`);
+    }
   };
 
   // Always send without GPS first; backend enforces GPS only if BOTH Admin GPS & Faculty session GPS are ON
@@ -3312,3 +3352,161 @@ async function deleteAdminEntity(table, id) {
 }
 
 window.addEventListener('DOMContentLoaded', initApp);
+
+
+// ================= v9.14 STUDENT 6-STAGE SCAN ANIMATION (ZERO EXTRA LOAD) =================
+(function initAttendanceAnimation() {
+  const overlay = document.getElementById('aoOverlay');
+  if (!overlay) return;
+  const stages = Array.from(overlay.querySelectorAll('.ao-stage'));
+  const confettiLayer = document.getElementById('aoConfetti');
+  const progressFill = document.getElementById('aoProgressFill');
+  const gaugeFg = document.getElementById('aoGaugeFg');
+  const distValue = document.getElementById('aoDistValue');
+  const userSub = document.getElementById('aoUserSub');
+  const sessionSub = document.getElementById('aoSessionSub');
+  const successSub = document.getElementById('aoSuccessSub');
+  const doneBtn = document.getElementById('aoDone');
+  const qrSvg = document.getElementById('qrSvg');
+
+  const CIRC = 2 * Math.PI * 52;
+  if (gaugeFg) gaugeFg.style.strokeDasharray = String(CIRC);
+
+  let timers = [];
+  let closeTimer = null;
+  let gaugeRaf = null;
+
+  const clearAll = () => {
+    timers.forEach(clearTimeout);
+    timers = [];
+    if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+    if (gaugeRaf) { cancelAnimationFrame(gaugeRaf); gaugeRaf = null; }
+  };
+
+  const setStage = (name) => {
+    stages.forEach((s) => s.classList.toggle('is-active', s.dataset.stage === name));
+  };
+
+  const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+
+  function buildQR() {
+    if (!qrSvg || qrSvg.childNodes.length) return;
+    const NS = 'http://www.w3.org/2000/svg';
+    const add = (tag, attrs) => {
+      const el = document.createElementNS(NS, tag);
+      for (const k in attrs) el.setAttribute(k, attrs[k]);
+      qrSvg.appendChild(el);
+      return el;
+    };
+    add('rect', { width: 100, height: 100, rx: 12, fill: '#fff' });
+    const finder = (x, y) => {
+      add('rect', { x, y, width: 26, height: 26, rx: 4, fill: '#0a1220' });
+      add('rect', { x: x + 6, y: y + 6, width: 14, height: 14, rx: 2, fill: '#fff' });
+      add('rect', { x: x + 10, y: y + 10, width: 6, height: 6, rx: 1.5, fill: '#0a1220' });
+    };
+    finder(8, 8); finder(66, 8); finder(8, 66);
+    const size = 6, gap = 3;
+    const drawModule = (x, y) => add('rect', { x, y, width: size, height: size, rx: 1.5, fill: '#0a1220' });
+    for (let y = 40; y <= 90; y += size + gap) {
+      for (let x = 40; x <= 90; x += size + gap) {
+        if ((x * 13 + y * 7 + (x * y) % 11) % 5 < 2) drawModule(x, y);
+      }
+    }
+    for (let x = 40; x <= 60; x += size + gap) {
+      for (let y = 8; y <= 30; y += size + gap) {
+        if ((x + y) % 3 === 0) drawModule(x, y);
+      }
+    }
+    for (let y = 40; y <= 60; y += size + gap) {
+      for (let x = 8; x <= 30; x += size + gap) {
+        if ((x * y) % 3 === 0) drawModule(x, y);
+      }
+    }
+  }
+
+  function animateDistance(target, duration) {
+    const start = performance.now();
+    if (gaugeFg) gaugeFg.style.strokeDashoffset = String(CIRC);
+    function frame(now) {
+      const t = Math.min((now - start) / duration, 1);
+      const eased = easeOutCubic(t);
+      if (distValue) distValue.textContent = (target * eased).toFixed(1);
+      if (gaugeFg) gaugeFg.style.strokeDashoffset = String(CIRC * (1 - eased));
+      if (t < 1) gaugeRaf = requestAnimationFrame(frame);
+      else if (distValue) distValue.textContent = target.toFixed(1);
+    }
+    gaugeRaf = requestAnimationFrame(frame);
+  }
+
+  function fireConfetti(count) {
+    if (!confettiLayer) return;
+    const colors = ['#22c55e', '#3b82f6', '#06b6d4', '#f59e0b', '#ec4899', '#a855f7'];
+    for (let i = 0; i < count; i++) {
+      const p = document.createElement('i');
+      p.className = 'ao-confetti';
+      const angle = Math.random() * Math.PI * 2;
+      const dist = 85 + Math.random() * 155;
+      p.style.setProperty('--tx', Math.cos(angle) * dist + 'px');
+      p.style.setProperty('--ty', Math.sin(angle) * dist - 35 + 'px');
+      p.style.setProperty('--rot', (Math.random() * 720 - 360) + 'deg');
+      p.style.background = colors[i % colors.length];
+      p.style.animationDelay = (Math.random() * 0.1) + 's';
+      p.style.width = p.style.height = (6 + Math.random() * 5) + 'px';
+      confettiLayer.appendChild(p);
+      setTimeout(() => p.remove(), 1400);
+    }
+  }
+
+  function show(options) {
+    const opts = Object.assign({ distance: 44.5, location: 'Classroom', userName: '', autoClose: 5000 }, options || {});
+    clearAll();
+    buildQR();
+    setStage('qr');
+    if (distValue) distValue.textContent = '0.0';
+    if (gaugeFg) gaugeFg.style.strokeDashoffset = String(CIRC);
+    if (confettiLayer) confettiLayer.innerHTML = '';
+    if (userSub) userSub.textContent = 'Verifying identity' + (opts.userName ? ' for ' + opts.userName : '') + '…';
+    if (sessionSub) sessionSub.textContent = 'Confirming active attendance window…';
+    if (successSub) successSub.textContent = (opts.userName ? opts.userName + ' · ' : '') + 'Present (P) · ' + opts.location;
+
+    if (progressFill) {
+      progressFill.style.transition = 'none';
+      progressFill.style.width = '0%';
+    }
+    overlay.classList.remove('is-open');
+    void overlay.offsetWidth;
+    overlay.classList.add('is-open');
+
+    const TOTAL = 4600;
+    requestAnimationFrame(() => {
+      if (progressFill) {
+        progressFill.style.transition = `width ${TOTAL}ms linear`;
+        progressFill.style.width = '100%';
+      }
+    });
+
+    const timeline = [
+      [0, () => setStage('qr')],
+      [850, () => setStage('user')],
+      [1750, () => setStage('gps')],
+      [2650, () => setStage('dist')],
+      [2720, () => animateDistance(Number(opts.distance) || 44.5, 900)],
+      [3700, () => setStage('session')],
+      [4600, () => {
+        setStage('success');
+        fireConfetti(28);
+        if (opts.autoClose > 0) closeTimer = setTimeout(hide, opts.autoClose);
+      }]
+    ];
+    timeline.forEach(([ms, fn]) => { timers.push(setTimeout(fn, ms)); });
+  }
+
+  function hide() {
+    clearAll();
+    overlay.classList.remove('is-open');
+  }
+
+  if (doneBtn) doneBtn.addEventListener('click', hide);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) hide(); });
+  window.AttendanceAnimation = { show, hide };
+})();

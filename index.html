@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v9.13</title>
+<title>SmartQR Attendance v9.14</title>
 <link rel="icon" type="image/png" href="assets/logo.png">
 <link rel="apple-touch-icon" href="assets/logo.png">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -321,6 +321,171 @@
     .main { margin-left: 0; }
     .menu-toggle { display: inline-flex; }
   }
+
+  /* ═══ v9.14 STUDENT SCAN ANIMATION (DARK + LIGHT THEME ADAPTIVE) ═══ */
+  .ao-overlay {
+    position: fixed; inset: 0; z-index: 9999;
+    display: grid; place-items: center; padding: 20px;
+    background: rgba(8, 15, 30, 0.82);
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+    opacity: 0; visibility: hidden;
+    transition: opacity 0.28s ease, visibility 0.28s ease;
+  }
+  html.light .ao-overlay { background: rgba(15, 23, 42, 0.45); }
+  .ao-overlay.is-open { opacity: 1; visibility: visible; }
+  .ao-card {
+    position: relative; width: min(350px, 88vw); height: min(470px, 86vh);
+    border-radius: 26px; overflow: hidden;
+    background: linear-gradient(160deg, #111c33, #0a1220 62%);
+    box-shadow: 0 30px 70px -20px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+    transform: scale(0.92) translateY(20px); opacity: 0;
+    transition: transform 0.45s cubic-bezier(0.2, 1.3, 0.4, 1), opacity 0.28s ease;
+  }
+  html.light .ao-card {
+    background: linear-gradient(160deg, #ffffff, #f8fafc 65%);
+    box-shadow: 0 28px 65px -18px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(15, 23, 42, 0.1) inset;
+  }
+  .ao-overlay.is-open .ao-card { transform: none; opacity: 1; }
+  .ao-card::before {
+    content: ""; position: absolute; top: -40%; left: 50%; width: 280px; height: 280px;
+    transform: translateX(-50%);
+    background: radial-gradient(circle, rgba(56, 189, 248, 0.2), transparent 70%);
+    pointer-events: none;
+  }
+  html.light .ao-card::before {
+    background: radial-gradient(circle, rgba(2, 132, 199, 0.14), transparent 70%);
+  }
+  .ao-progress {
+    position: absolute; top: 0; left: 0; right: 0; height: 3px;
+    background: rgba(148, 163, 184, 0.16); z-index: 10;
+  }
+  .ao-progress-fill {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, #38bdf8, #22d3ee, #22c55e);
+    box-shadow: 0 0 10px rgba(34, 211, 238, 0.7); transition: none;
+  }
+  .ao-stage {
+    position: absolute; inset: 0; padding: 28px 22px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    opacity: 0; transform: translateY(12px) scale(0.96);
+    transition: opacity 0.3s ease, transform 0.3s ease; pointer-events: none;
+  }
+  .ao-stage.is-active { opacity: 1; transform: none; pointer-events: auto; }
+  .ao-title {
+    margin: 0 0 6px; font-size: 19px; font-weight: 700;
+    color: var(--text); text-align: center; letter-spacing: -0.2px;
+  }
+  .ao-sub {
+    margin: 0; max-width: 260px; font-size: 13.5px; line-height: 1.5;
+    color: var(--text-dim); text-align: center;
+  }
+  .qr-wrap { position: relative; width: 120px; height: 120px; margin-bottom: 24px; }
+  .qr-svg { width: 100%; height: 100%; filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.25)); }
+  .qr-scanline {
+    position: absolute; left: 6%; right: 6%; height: 2px; border-radius: 2px;
+    background: linear-gradient(90deg, transparent, #22d3ee, transparent);
+    box-shadow: 0 0 12px 2px rgba(34, 211, 238, 0.85); opacity: 0;
+  }
+  .ao-stage.is-active .qr-scanline { opacity: 1; animation: aoScanMove 1.1s ease-in-out infinite alternate; }
+  @keyframes aoScanMove { 0% { top: 10%; } 100% { top: 88%; } }
+  .ao-user { position: relative; width: 126px; height: 126px; margin-bottom: 22px; display: grid; place-items: center; }
+  .ao-user-ring {
+    position: absolute; inset: 0; border-radius: 50%;
+    border: 2.5px solid transparent; border-top-color: var(--accent); border-right-color: var(--accent); opacity: 0;
+  }
+  .ao-stage.is-active .ao-user-ring { opacity: 1; animation: aoSpin 1.1s linear infinite; }
+  .ao-user-avatar {
+    width: 92px; height: 92px; border-radius: 50%; display: grid; place-items: center; color: #fff;
+    background: radial-gradient(circle at 35% 30%, #38bdf8, #0284c7);
+    box-shadow: 0 10px 25px -8px rgba(2, 132, 199, 0.7);
+  }
+  .ao-user-badge {
+    position: absolute; right: 6px; bottom: 6px; width: 38px; height: 38px; border-radius: 50%;
+    display: grid; place-items: center; color: #fff; background: #22c55e;
+    box-shadow: 0 6px 16px -4px rgba(34, 197, 94, 0.8), 0 0 0 3px var(--bg-2);
+    opacity: 0; transform: scale(0);
+  }
+  .ao-stage.is-active .ao-user-badge { animation: aoPopInSmall 0.35s 0.4s cubic-bezier(0.2, 1.6, 0.4, 1) forwards; }
+  .ao-radar { position: relative; width: 136px; height: 136px; margin-bottom: 22px; display: grid; place-items: center; }
+  .ao-ring { position: absolute; inset: 0; border-radius: 50%; border: 2px solid rgba(56, 189, 248, 0.55); opacity: 0; }
+  html.light .ao-ring { border-color: rgba(2, 132, 199, 0.45); }
+  .ao-stage.is-active .ao-ring.r1 { animation: aoRadarPulse 2s ease-out infinite; }
+  .ao-stage.is-active .ao-ring.r2 { animation: aoRadarPulse 2s ease-out 0.65s infinite; }
+  .ao-stage.is-active .ao-ring.r3 { animation: aoRadarPulse 2s ease-out 1.3s infinite; }
+  @keyframes aoRadarPulse { 0% { transform: scale(0.2); opacity: 0; } 20% { opacity: 0.85; } 100% { transform: scale(1); opacity: 0; } }
+  .ao-sweep {
+    position: absolute; inset: 6px; border-radius: 50%;
+    background: conic-gradient(from 0deg, rgba(56,189,248,0) 0deg, rgba(56,189,248,0.5) 55deg, rgba(56,189,248,0) 75deg);
+    -webkit-mask: radial-gradient(circle, transparent 26%, #000 27%); mask: radial-gradient(circle, transparent 26%, #000 27%);
+    opacity: 0;
+  }
+  .ao-stage.is-active .ao-sweep { opacity: 1; animation: aoSpin 1.6s linear infinite; }
+  @keyframes aoSpin { to { transform: rotate(360deg); } }
+  .ao-pin {
+    position: relative; z-index: 2; width: 54px; height: 54px; border-radius: 50%;
+    display: grid; place-items: center; color: #fff;
+    background: radial-gradient(circle at 35% 30%, #38bdf8, #0284c7);
+    box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.14), 0 10px 25px -8px rgba(2, 132, 199, 0.75);
+    animation: aoPinBeat 1.5s ease-in-out infinite;
+  }
+  @keyframes aoPinBeat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.08); } }
+  .ao-gauge { position: relative; width: 136px; height: 136px; margin-bottom: 20px; }
+  .ao-gauge svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+  .ao-gauge-bg { fill: none; stroke: rgba(148, 163, 184, 0.18); stroke-width: 9; }
+  .ao-gauge-fg { fill: none; stroke: var(--accent); stroke-width: 9; stroke-linecap: round; filter: drop-shadow(0 0 5px rgba(56, 189, 248, 0.55)); }
+  .ao-gauge-value {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 2px;
+    font-size: 32px; font-weight: 800; color: var(--text); letter-spacing: -1px; font-variant-numeric: tabular-nums;
+  }
+  .ao-gauge-value small { font-size: 15px; font-weight: 600; color: var(--accent); margin-bottom: 4px; }
+  .ao-clock { position: relative; width: 126px; height: 126px; margin-bottom: 22px; }
+  .ao-clock svg { width: 100%; height: 100%; }
+  .ao-clock-bg { stroke: rgba(148, 163, 184, 0.18); }
+  .ao-clock-tick { stroke: rgba(148, 163, 184, 0.42); }
+  .clock-arc { transform-origin: 50px 50px; transform: rotate(-90deg); stroke-dasharray: 264; stroke-dashoffset: 264; }
+  .ao-stage.is-active .clock-arc { animation: aoArcFill 0.9s ease-out forwards; }
+  @keyframes aoArcFill { to { stroke-dashoffset: 0; } }
+  .clock-hand { transform-origin: 50px 50px; animation: aoSpin 1.2s linear infinite; }
+  .ao-clock-badge {
+    position: absolute; right: 0; bottom: 0; width: 38px; height: 38px; border-radius: 50%;
+    display: grid; place-items: center; color: #fff; background: #f59e0b;
+    box-shadow: 0 6px 16px -4px rgba(245, 158, 11, 0.75), 0 0 0 3px var(--bg-2);
+    opacity: 0; transform: scale(0);
+  }
+  .ao-stage.is-active .ao-clock-badge { animation: aoPopInSmall 0.35s 0.55s cubic-bezier(0.2, 1.6, 0.4, 1) forwards; }
+  .ao-check { width: 114px; height: 114px; margin-bottom: 14px; filter: drop-shadow(0 0 10px rgba(34, 197, 94, 0.55)); }
+  .ao-check-circle, .ao-check-mark { fill: none; stroke: #22c55e; stroke-linecap: round; stroke-linejoin: round; }
+  .ao-check-circle { stroke-width: 5; stroke-dasharray: 277; stroke-dashoffset: 277; }
+  .ao-check-mark { stroke-width: 6; stroke-dasharray: 66; stroke-dashoffset: 66; }
+  .ao-stage.is-active .ao-check-circle { animation: aoDrawCircle 0.45s ease-out forwards; }
+  .ao-stage.is-active .ao-check-mark { animation: aoDrawMark 0.35s 0.4s ease-out forwards; }
+  @keyframes aoDrawCircle { to { stroke-dashoffset: 0; } }
+  @keyframes aoDrawMark { to { stroke-dashoffset: 0; } }
+  .ao-title-success { opacity: 0; transform: scale(0.6); color: var(--green); }
+  .ao-stage.is-active .ao-title-success { animation: aoPopIn 0.45s 0.45s cubic-bezier(0.2, 1.6, 0.4, 1) both; }
+  @keyframes aoPopIn { 0% { opacity: 0; transform: scale(0.6); } 100% { opacity: 1; transform: scale(1); } }
+  @keyframes aoPopInSmall { 0% { opacity: 0; transform: scale(0); } 100% { opacity: 1; transform: scale(1); } }
+  .ao-btn {
+    margin-top: 18px; padding: 11px 32px; border: 0; border-radius: 999px;
+    font-size: 14.5px; font-weight: 700; color: #fff; cursor: pointer;
+    background: linear-gradient(135deg, #22c55e, #16a34a);
+    box-shadow: 0 10px 24px -8px rgba(34, 197, 94, 0.8); opacity: 0;
+  }
+  .ao-stage.is-active .ao-btn { animation: aoPopIn 0.4s 0.65s cubic-bezier(0.2, 1.6, 0.4, 1) both; }
+  .ao-btn:active { transform: scale(0.96); }
+  .ao-confetti-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .ao-confetti {
+    position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; border-radius: 2px; opacity: 0;
+    animation: aoConfettiBurst 0.9s cubic-bezier(0.15, 0.6, 0.4, 1) forwards;
+  }
+  @keyframes aoConfettiBurst {
+    0% { opacity: 1; transform: translate(-50%, -50%) scale(1) rotate(0deg); }
+    100% { opacity: 0; transform: translate(calc(-50% + var(--tx)), calc(-50% + var(--ty))) scale(0.4) rotate(var(--rot)); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ao-ring, .ao-sweep, .ao-pin, .clock-hand, .ao-user-ring { animation: none !important; }
+  }
+
 </style>
 </head>
 <body>
@@ -402,6 +567,11 @@
             <div id="stu-scan-overlay" class="hidden" style="position:absolute;inset:0;pointer-events:none;">
               <div class="scan-line"></div>
             </div>
+          </div>
+          <div id="stu-zoom-wrap" class="hidden" style="display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:10px;background:var(--bg-3);border:1px solid var(--border);margin:0 auto 12px;max-width:420px;">
+            <span style="font-size:0.72rem;font-weight:700;color:var(--text-dim);white-space:nowrap;">Zoom</span>
+            <input id="stu-cam-zoom" type="range" min="1" max="4" step="0.1" value="1" oninput="onStudentCameraZoom(this.value)" style="flex:1;accent-color:var(--accent);cursor:pointer;">
+            <span id="stu-cam-zoom-val" class="mono" style="font-size:0.76rem;color:var(--accent);min-width:34px;text-align:right;">1.0x</span>
           </div>
           <div style="display:flex;gap:8px;align-items:center;">
             <button type="button" id="btn-stu-cam" onclick="toggleStudentCamera()" class="btn btn-primary btn-full" style="padding:14px;font-size:0.9rem;">Open Camera</button>
@@ -776,7 +946,7 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v9.13</small>
+          <small>Admin Console v9.14</small>
         </div>
       </div>
 
@@ -1791,6 +1961,106 @@
   </div>
 </div>
 
-<script src="js/app.js?v=9.13"></script>
+
+<!-- Student 6-Stage Attendance Marked Animation Overlay (Cosmetic, Zero Extra Load) -->
+<div class="ao-overlay" id="aoOverlay" role="dialog" aria-live="polite">
+  <div class="ao-confetti-layer" id="aoConfetti"></div>
+  <div class="ao-card" id="aoCard">
+    <div class="ao-progress"><div class="ao-progress-fill" id="aoProgressFill"></div></div>
+
+    <section class="ao-stage is-active" data-stage="qr">
+      <div class="qr-wrap">
+        <svg class="qr-svg" viewBox="0 0 100 100" id="qrSvg"></svg>
+        <div class="qr-scanline"></div>
+      </div>
+      <h3 class="ao-title">Scanning QR Code</h3>
+      <p class="ao-sub">Reading the attendance QR from the classroom display…</p>
+    </section>
+
+    <section class="ao-stage" data-stage="user">
+      <div class="ao-user">
+        <div class="ao-user-ring"></div>
+        <div class="ao-user-avatar">
+          <svg viewBox="0 0 24 24" width="42" height="42" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+            <circle cx="12" cy="7" r="4"/>
+          </svg>
+        </div>
+        <div class="ao-user-badge">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"/>
+          </svg>
+        </div>
+      </div>
+      <h3 class="ao-title">Validating User</h3>
+      <p class="ao-sub" id="aoUserSub">Verifying your identity…</p>
+    </section>
+
+    <section class="ao-stage" data-stage="gps">
+      <div class="ao-radar">
+        <span class="ao-ring r1"></span>
+        <span class="ao-ring r2"></span>
+        <span class="ao-ring r3"></span>
+        <span class="ao-sweep"></span>
+        <span class="ao-pin">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11z"/>
+            <circle cx="12" cy="10" r="2.5"/>
+          </svg>
+        </span>
+      </div>
+      <h3 class="ao-title">Fetching Location</h3>
+      <p class="ao-sub">Syncing classroom proximity…</p>
+    </section>
+
+    <section class="ao-stage" data-stage="dist">
+      <div class="ao-gauge">
+        <svg viewBox="0 0 120 120">
+          <circle class="ao-gauge-bg" cx="60" cy="60" r="52"/>
+          <circle class="ao-gauge-fg" id="aoGaugeFg" cx="60" cy="60" r="52"/>
+        </svg>
+        <div class="ao-gauge-value">
+          <span id="aoDistValue">0.0</span><small>m</small>
+        </div>
+      </div>
+      <h3 class="ao-title">Checking Range</h3>
+      <p class="ao-sub">Matching your position with classroom range…</p>
+    </section>
+
+    <section class="ao-stage" data-stage="session">
+      <div class="ao-clock">
+        <svg viewBox="0 0 100 100">
+          <circle cx="50" cy="50" r="42" fill="none" class="ao-clock-bg" stroke-width="5"/>
+          <circle cx="50" cy="50" r="42" fill="none" stroke="#f59e0b" stroke-width="5" stroke-linecap="round" class="clock-arc"/>
+          <line x1="50" y1="10" x2="50" y2="17" class="ao-clock-tick" stroke-width="2"/>
+          <line x1="50" y1="83" x2="50" y2="90" class="ao-clock-tick" stroke-width="2"/>
+          <line x1="10" y1="50" x2="17" y2="50" class="ao-clock-tick" stroke-width="2"/>
+          <line x1="83" y1="50" x2="90" y2="50" class="ao-clock-tick" stroke-width="2"/>
+          <line x1="50" y1="50" x2="50" y2="26" stroke="#f59e0b" stroke-width="4" stroke-linecap="round" class="clock-hand"/>
+          <circle cx="50" cy="50" r="5" fill="#f59e0b"/>
+        </svg>
+        <div class="ao-clock-badge">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"/>
+          </svg>
+        </div>
+      </div>
+      <h3 class="ao-title">Verifying Session</h3>
+      <p class="ao-sub" id="aoSessionSub">Confirming active attendance window…</p>
+    </section>
+
+    <section class="ao-stage" data-stage="success">
+      <svg class="ao-check" viewBox="0 0 100 100">
+        <circle class="ao-check-circle" cx="50" cy="50" r="44"/>
+        <path class="ao-check-mark" d="M29 51.5 L44 67 L72 37"/>
+      </svg>
+      <h3 class="ao-title ao-title-success">Attendance Marked</h3>
+      <p class="ao-sub" id="aoSuccessSub">Recorded as Present (P)</p>
+      <button type="button" class="ao-btn" id="aoDone">Done</button>
+    </section>
+  </div>
+</div>
+
+<script src="js/app.js?v=9.14"></script>
 </body>
 </html>
