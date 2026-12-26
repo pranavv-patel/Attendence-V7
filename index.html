@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v9.15</title>
+<title>SmartQR Attendance v9.16</title>
 <link rel="icon" type="image/png" href="assets/logo.png">
 <link rel="apple-touch-icon" href="assets/logo.png">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -523,6 +523,36 @@
   .ao-stage.is-active .ao-btn-reject { animation: aoPopIn 0.38s 0.6s cubic-bezier(0.2, 1.5, 0.4, 1) both; }
   .ao-btn-reject:active { transform: scale(0.96); }
 
+  
+  /* ═══ v9.16 CIRCULAR VERIFYING LOADER (ZERO-FREEZE) ═══ */
+  .ao-verify-ring {
+    position: relative; width: 120px; height: 120px; margin-bottom: 22px;
+    display: grid; place-items: center;
+  }
+  .ao-verify-svg {
+    width: 100%; height: 100%; animation: aoSpin 1.15s linear infinite;
+  }
+  .ao-verify-track {
+    fill: none; stroke: rgba(148, 163, 184, 0.2); stroke-width: 7;
+  }
+  .ao-verify-arc {
+    fill: none; stroke: var(--accent); stroke-width: 7; stroke-linecap: round;
+    stroke-dasharray: 185 280;
+    filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.6));
+  }
+  .ao-verify-icon {
+    position: absolute; width: 46px; height: 46px; border-radius: 50%;
+    display: grid; place-items: center; color: var(--accent);
+    background: rgba(56, 189, 248, 0.12);
+  }
+  .ao-btn-cancel {
+    margin-top: 20px; padding: 9px 24px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--bg-3); color: var(--text-dim);
+    font-size: 13.5px; font-weight: 700; cursor: pointer;
+    transition: border-color 0.2s, color 0.2s;
+  }
+  .ao-btn-cancel:hover { border-color: var(--red); color: var(--red); }
+
   @media (prefers-reduced-motion: reduce) {
     .ao-ring, .ao-sweep, .ao-pin, .clock-hand, .ao-user-ring { animation: none !important; }
   }
@@ -987,7 +1017,7 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v9.15</small>
+          <small>Admin Console v9.16</small>
         </div>
       </div>
 
@@ -2009,6 +2039,25 @@
   <div class="ao-card" id="aoCard">
     <div class="ao-progress"><div class="ao-progress-fill" id="aoProgressFill"></div></div>
 
+
+    <section class="ao-stage" data-stage="verifying">
+      <div class="ao-verify-ring">
+        <svg class="ao-verify-svg" viewBox="0 0 100 100">
+          <circle class="ao-verify-track" cx="50" cy="50" r="42"/>
+          <circle class="ao-verify-arc" cx="50" cy="50" r="42"/>
+        </svg>
+        <div class="ao-verify-icon">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/>
+            <rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3z"/>
+          </svg>
+        </div>
+      </div>
+      <h3 class="ao-title" id="aoVerifyTitle">Verifying QR...</h3>
+      <p class="ao-sub" id="aoVerifySub">Checking your attendance securely…</p>
+      <button type="button" class="ao-btn-cancel hidden" id="aoCancelBtn">Cancel</button>
+    </section>
+
     <section class="ao-stage is-active" data-stage="qr">
       <div class="qr-wrap">
         <svg class="qr-svg" viewBox="0 0 100 100" id="qrSvg"></svg>
@@ -2114,6 +2163,6 @@
   </div>
 </div>
 
-<script src="js/app.js?v=9.15"></script>
+<script src="js/app.js?v=9.16"></script>
 </body>
 </html>

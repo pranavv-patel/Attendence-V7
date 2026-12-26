@@ -85,18 +85,35 @@ function tableLoadingRow(cols, msg = 'Loading data...') {
 async function api(action, body = {}, opts = {}) {
   const silent = Boolean(opts.silent) || action === 'session_scans' || action === 'rotate_nonce';
   if (!silent) startTopLoader();
+  const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 15000;
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+  const extSignal = opts.signal;
+  const onExtAbort = () => ctrl.abort();
+  if (extSignal) {
+    if (extSignal.aborted) ctrl.abort();
+    else extSignal.addEventListener('abort', onExtAbort, { once: true });
+  }
   try {
     const res = await fetch(`/api/gateway?action=${encodeURIComponent(action)}&_t=${Date.now()}`, {
       method: 'POST', cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      signal: ctrl.signal
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok && data.ok === undefined) return { ok: false, error: data.error || `Request failed (${res.status})` };
     return data;
   } catch (err) {
+    if (err && err.name === 'AbortError') {
+      if (timedOut) return { ok: false, error: 'Connection timed out. Check your internet and try again.', timeout: true };
+      return { ok: false, error: 'Cancelled', cancelled: true };
+    }
     return { ok: false, error: err.message || 'Network error' };
   } finally {
+    clearTimeout(timer);
+    if (extSignal) extSignal.removeEventListener('abort', onExtAbort);
     if (!silent) stopTopLoader();
   }
 }
@@ -858,53 +875,93 @@ function setStuAttPopupState(state, title, subtitle) {
 
 async function submitStudentQr(rawText) {
   let payload;
-  try { payload = JSON.parse(rawText); } catch { return toast('Invalid QR code.', true); }
+  try { payload = JSON.parse(rawText); } catch {
+    document.getElementById('stu-scan-status').textContent = 'Ready to scan';
+    if (window.AttendanceAnimation?.reject) {
+      window.AttendanceAnimation.reject({ title: 'Invalid QR Code', reason: 'This is not a valid SmartQR Attendance code.', autoClose: 4000 });
+    } else {
+      toast('Invalid QR code.', true);
+    }
+    return;
+  }
+  if (!payload || (!payload.s && !payload.sid) || !payload.n) {
+    document.getElementById('stu-scan-status').textContent = 'Ready to scan';
+    if (window.AttendanceAnimation?.reject) {
+      window.AttendanceAnimation.reject({ title: 'Invalid QR Code', reason: 'Unrecognized QR format. Scan the classroom screen QR.', autoClose: 4000 });
+    }
+    return;
+  }
+
+  let activeCtrl = null;
+  const onCancelVerify = () => {
+    if (activeCtrl) { try { activeCtrl.abort(); } catch {} activeCtrl = null; }
+    document.getElementById('stu-scan-status').textContent = 'Ready to scan';
+    window.AttendanceAnimation?.hide?.();
+  };
+
+  const showReject = (title, reason) => {
+    closeStuAttOkModal();
+    document.getElementById('stu-scan-status').textContent = 'Ready to scan';
+    if (window.AttendanceAnimation?.reject) {
+      window.AttendanceAnimation.reject({ title, reason, autoClose: 5000 });
+    } else {
+      setStuAttPopupState('error', title, reason);
+    }
+  };
 
   const requestGpsAndSend = () => {
     if (!navigator.geolocation) {
-      setStuAttPopupState('error', 'Location Unavailable', 'GPS is not supported on this browser.');
-      return;
+      return showReject('Location Unavailable', 'GPS is not supported on this browser.');
     }
-    setStuAttPopupState('loading', 'Requesting Location...', 'Please allow GPS access to verify your classroom proximity.');
+    window.AttendanceAnimation?.verifying?.({
+      title: 'Fetching Location...',
+      sub: 'Please allow GPS access to verify your classroom proximity.',
+      onCancel: onCancelVerify
+    });
     navigator.geolocation.getCurrentPosition(
       p => send(p.coords.latitude, p.coords.longitude, true),
-      () => {
-        setStuAttPopupState('error', 'Location Permission Denied', 'Please enable GPS/Location permission and scan the QR again.');
-      },
+      () => showReject('Location Permission Denied', 'Please enable GPS/Location permission and scan the QR again.'),
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   };
 
   const send = async (lat = null, lng = null, triedGps = false) => {
-    setStuAttPopupState('loading', 'Marking Attendance...', 'Verifying your QR code and device securely.');
-    const res = await api('submit_qr', { session_id: payload.s || payload.sid, nonce: payload.n, device_fp: getDeviceFp(), lat, lng });
+    activeCtrl = new AbortController();
+    window.AttendanceAnimation?.verifying?.({
+      title: 'Verifying QR...',
+      sub: 'Checking your QR code and device securely…',
+      onCancel: onCancelVerify
+    });
+    const res = await api(
+      'submit_qr',
+      { session_id: payload.s || payload.sid, nonce: payload.n, device_fp: getDeviceFp(), lat, lng },
+      { timeoutMs: 12000, signal: activeCtrl.signal }
+    );
+    activeCtrl = null;
+    if (res.cancelled) return;
     if (res.ok !== true) {
       if (res.error === 'GPS_REQUIRED' && !triedGps) {
         return requestGpsAndSend();
       }
       if (res.error === 'DEVICE_MISMATCH') {
+        window.AttendanceAnimation?.hide?.();
         closeStuAttOkModal();
+        document.getElementById('stu-scan-status').textContent = 'Ready to scan';
         document.getElementById('stu-mismatch-text').textContent = res.message || 'Unrecognized device. Submit a Device Change Request.';
         document.getElementById('stu-mismatch-fp').textContent = getDeviceFp();
         document.getElementById('stu-mismatch-reason').value = '';
         openModal('modal-stu-dev-mismatch');
         return;
       }
-      closeStuAttOkModal();
-      document.getElementById('stu-scan-status').textContent = 'Ready to scan';
       const errMsg = res.message || res.error || 'Please try scanning again.';
       const errLower = errMsg.toLowerCase();
       let errTitle = 'Attendance Rejected';
-      if (errLower.includes('expired')) errTitle = 'QR Code Expired';
+      if (res.timeout || errLower.includes('timed out')) errTitle = 'Connection Timed Out';
+      else if (errLower.includes('expired')) errTitle = 'QR Code Expired';
       else if (errLower.includes('closed')) errTitle = 'Session Closed';
       else if (errLower.includes('campus') || errLower.includes('geofence')) errTitle = 'Outside Campus Range';
       else if (errLower.includes('belong')) errTitle = 'Wrong Class';
-      if (window.AttendanceAnimation?.reject) {
-        window.AttendanceAnimation.reject({ title: errTitle, reason: errMsg, autoClose: 5000 });
-      } else {
-        setStuAttPopupState('error', errTitle, errMsg);
-      }
-      return;
+      return showReject(errTitle, errMsg);
     }
     document.getElementById('stu-scan-status').textContent = 'Ready to scan';
     closeStuAttOkModal();
@@ -3384,7 +3441,11 @@ window.addEventListener('DOMContentLoaded', initApp);
   const rejectBtn = document.getElementById('aoRejectBtn');
   const rejectTitle = document.getElementById('aoRejectTitle');
   const rejectSub = document.getElementById('aoRejectSub');
+  const verifyTitle = document.getElementById('aoVerifyTitle');
+  const verifySub = document.getElementById('aoVerifySub');
+  const cancelBtn = document.getElementById('aoCancelBtn');
   const qrSvg = document.getElementById('qrSvg');
+  let activeCancelCb = null;
 
   const CIRC = 2 * Math.PI * 52;
   if (gaugeFg) gaugeFg.style.strokeDasharray = String(CIRC);
@@ -3558,8 +3619,38 @@ window.addEventListener('DOMContentLoaded', initApp);
     }, TOTAL));
   }
 
+  function verifying(options) {
+    const opts = Object.assign({ title: 'Verifying QR...', sub: 'Checking your attendance securely…', onCancel: null }, options || {});
+    clearAll();
+    activeCancelCb = typeof opts.onCancel === 'function' ? opts.onCancel : null;
+    if (card) card.classList.remove('is-reject');
+    if (progressFill) {
+      progressFill.classList.remove('is-reject');
+      progressFill.style.transition = 'none';
+      progressFill.style.width = '0%';
+    }
+    if (confettiLayer) confettiLayer.innerHTML = '';
+    if (verifyTitle) verifyTitle.textContent = opts.title;
+    if (verifySub) verifySub.textContent = opts.sub;
+    if (cancelBtn) cancelBtn.classList.add('hidden');
+    setStage('verifying');
+    overlay.classList.add('is-open');
+    // Reveal Cancel button after 4 seconds so students are never stuck
+    timers.push(setTimeout(() => {
+      if (cancelBtn) cancelBtn.classList.remove('hidden');
+    }, 4000));
+  }
+
+  if (cancelBtn) cancelBtn.addEventListener('click', () => {
+    const cb = activeCancelCb;
+    activeCancelCb = null;
+    if (cb) cb();
+    else hide();
+  });
   if (doneBtn) doneBtn.addEventListener('click', hide);
   if (rejectBtn) rejectBtn.addEventListener('click', hide);
-  overlay.addEventListener('click', (e) => { if (e.target === overlay) hide(); });
-  window.AttendanceAnimation = { show, reject, hide };
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay && !overlay.querySelector('.ao-stage[data-stage="verifying"].is-active')) hide();
+  });
+  window.AttendanceAnimation = { verifying, show, reject, hide };
 })();

@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v9",
-  "version": "9.15.0",
-  "description": "SmartQR Attendance v9.15 - Strict Current-Bucket QR Validation (Zero Old QR Acceptance) + Theme-Adaptive Rejection Animation (Zero Extra Load)",
+  "version": "9.16.0",
+  "description": "SmartQR Attendance v9.16 - Circular Verifying Ring Loader, 12s AbortController Timeout, 4s Cancel Escape Hatch, and Clean Invalid-QR Rejection",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"
