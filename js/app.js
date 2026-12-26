@@ -564,7 +564,10 @@ async function loadStudentAssignments(force = false) {
   const box = document.getElementById('stu-asgn-list');
   if (box) box.innerHTML = loadingHtml('Loading your assignments...');
   const res = await api('student_assignments');
-  if (!res.ok) return toast(res.error, true);
+  if (!res.ok) {
+    if (box) box.innerHTML = `<p style="color:var(--red);font-size:0.82rem;text-align:center;padding:16px 8px;">Could not load assignments (${escapeHtmlSafe(res.error || 'Network error')}). Tap Refresh to try again.</p>`;
+    return toast(res.error, true);
+  }
   LOADED_TABS.stuAsgn = true;
   STU_ASGN.list = res.assignments || [];
   STU_ASGN.todayDate = res.today_date || new Date().toISOString().slice(0, 10);
@@ -645,6 +648,24 @@ function renderStudentAssignments() {
   }).join('');
 }
 
+let STU_CAM_DEVICES = [];
+let STU_ACTIVE_CAM_ID = localStorage.getItem('sqr_v9_cam_id') || '';
+
+function pickPreferredMainRearCamera(devices) {
+  const cams = (devices || []).filter(d => d.kind === 'videoinput');
+  if (!cams.length) return null;
+  if (STU_ACTIVE_CAM_ID && cams.some(c => c.deviceId === STU_ACTIVE_CAM_ID)) {
+    return cams.find(c => c.deviceId === STU_ACTIVE_CAM_ID);
+  }
+  const backCams = cams.filter(c => /back|rear|environment/i.test(c.label || '') && !/front|user|selfie/i.test(c.label || ''));
+  const pool = backCams.length ? backCams : cams;
+  const nonAux = pool.filter(c => !/wide|ultra|macro|tele|depth|bokeh|ir|0\.5/i.test(c.label || ''));
+  const candidates = nonAux.length ? nonAux : pool;
+  // Android Chrome typically exposes the primary 1x rear sensor as "camera2 0, facing back"
+  const mainZero = candidates.find(c => /camera2?\s*0|main|back camera$/i.test(c.label || ''));
+  return mainZero || candidates[0];
+}
+
 function stopStudentCamera() {
   STU_CAM_OPEN = false;
   if (STU_RAF) { cancelAnimationFrame(STU_RAF); STU_RAF = null; }
@@ -653,19 +674,68 @@ function stopStudentCamera() {
   if (video) { try { video.pause(); } catch {} video.srcObject = null; video.classList.add('hidden'); }
   document.getElementById('stu-scan-overlay').classList.add('hidden');
   document.getElementById('stu-cam-idle').classList.remove('hidden');
+  document.getElementById('btn-stu-switch-cam')?.classList.add('hidden');
   const btn = document.getElementById('btn-stu-cam');
   if (btn) { btn.textContent = 'Open Camera'; btn.className = 'btn btn-primary btn-full'; }
 }
 
-async function toggleStudentCamera() {
-  if (STU_CAM_OPEN) { stopStudentCamera(); document.getElementById('stu-scan-status').textContent = 'Camera closed.'; return; }
+async function startStudentCameraWithDevice(forcedDeviceId = '') {
   stopStudentCamera();
   const statusEl = document.getElementById('stu-scan-status');
   const btn = document.getElementById('btn-stu-cam');
-  statusEl.textContent = 'Starting camera...';
+  const swBtn = document.getElementById('btn-stu-switch-cam');
+  statusEl.textContent = 'Starting main camera...';
   if (!navigator.mediaDevices?.getUserMedia) return toast('Camera API unavailable.', true);
+
   try {
-    STU_STREAM = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+    let targetId = forcedDeviceId || STU_ACTIVE_CAM_ID;
+    let videoConstraints = targetId
+      ? { deviceId: { exact: targetId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+      : { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } };
+
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+    } catch {
+      // Fallback if saved deviceId is stale
+      localStorage.removeItem('sqr_v9_cam_id');
+      STU_ACTIVE_CAM_ID = '';
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    }
+
+    // Enumerate lenses now that permission is granted and auto-switch off wide-angle if needed
+    if (navigator.mediaDevices.enumerateDevices) {
+      const allDevs = await navigator.mediaDevices.enumerateDevices();
+      STU_CAM_DEVICES = allDevs.filter(d => d.kind === 'videoinput');
+      if (!forcedDeviceId && !STU_ACTIVE_CAM_ID && STU_CAM_DEVICES.length > 1) {
+        const currentTrack = stream.getVideoTracks()[0];
+        const currentId = currentTrack?.getSettings?.().deviceId || '';
+        const preferred = pickPreferredMainRearCamera(STU_CAM_DEVICES);
+        if (preferred && preferred.deviceId && preferred.deviceId !== currentId) {
+          stream.getTracks().forEach(t => { try { t.stop(); } catch {} });
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: preferred.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false
+          });
+          STU_ACTIVE_CAM_ID = preferred.deviceId;
+          localStorage.setItem('sqr_v9_cam_id', preferred.deviceId);
+        }
+      }
+      if (swBtn) swBtn.classList.toggle('hidden', STU_CAM_DEVICES.length <= 1);
+    }
+
+    // Request continuous autofocus if supported by the lens
+    const track = stream.getVideoTracks()[0];
+    if (track?.getCapabilities && track?.applyConstraints) {
+      try {
+        const caps = track.getCapabilities();
+        if (caps.focusMode && caps.focusMode.includes('continuous')) {
+          await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+        }
+      } catch {}
+    }
+
+    STU_STREAM = stream;
     STU_CAM_OPEN = true;
     const video = document.getElementById('stu-video');
     const canvas = document.getElementById('stu-canvas');
@@ -674,8 +744,10 @@ async function toggleStudentCamera() {
     document.getElementById('stu-cam-idle').classList.add('hidden');
     document.getElementById('stu-scan-overlay').classList.remove('hidden');
     btn.textContent = 'Close Camera'; btn.className = 'btn btn-danger btn-full';
-    statusEl.textContent = 'Point camera at classroom QR...';
+    const activeLabel = track?.label ? ` (${track.label.slice(0, 26)})` : '';
+    statusEl.textContent = `Point camera at classroom QR...${activeLabel}`;
     await video.play();
+
     const scanLoop = async () => {
       if (!STU_CAM_OPEN || !STU_STREAM) return;
       if (video.readyState === video.HAVE_ENOUGH_DATA) {
@@ -689,6 +761,22 @@ async function toggleStudentCamera() {
     };
     STU_RAF = requestAnimationFrame(scanLoop);
   } catch (err) { stopStudentCamera(); statusEl.textContent = 'Camera denied.'; toast('Camera error: ' + err.message, true); }
+}
+
+async function toggleStudentCamera() {
+  if (STU_CAM_OPEN) { stopStudentCamera(); document.getElementById('stu-scan-status').textContent = 'Camera closed.'; return; }
+  await startStudentCameraWithDevice('');
+}
+
+async function switchStudentCameraLens() {
+  if (!STU_CAM_DEVICES.length) return;
+  const currentId = STU_STREAM?.getVideoTracks?.()[0]?.getSettings?.().deviceId || STU_ACTIVE_CAM_ID;
+  const idx = STU_CAM_DEVICES.findIndex(d => d.deviceId === currentId);
+  const next = STU_CAM_DEVICES[(idx + 1) % STU_CAM_DEVICES.length];
+  if (!next) return;
+  STU_ACTIVE_CAM_ID = next.deviceId;
+  localStorage.setItem('sqr_v9_cam_id', next.deviceId);
+  await startStudentCameraWithDevice(next.deviceId);
 }
 
 function setStuAttPopupState(state, title, subtitle) {

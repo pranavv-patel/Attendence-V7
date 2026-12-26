@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v9",
-  "version": "9.12.0",
-  "description": "SmartQR Attendance v9.12 - 50/50 Live QR & Requests Split, Session Settings & Close Buttons Below QR, Assignment Hard Delete Sync, MIS Per-Class Subject-Faculty Allocation, and Draft/Active Semester Lifecycle with 1-Click Set as Active",
+  "version": "9.13.0",
+  "description": "SmartQR Attendance v9.13 - Smart Main 1x Rear Camera Auto-Selection, 720p Continuous Autofocus, 1-Tap Switch Lens with LocalStorage Persistence, Assignment Error Resilience & Full Security Audit",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"

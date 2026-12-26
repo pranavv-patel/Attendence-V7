@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SmartQR Attendance v9.12</title>
+<title>SmartQR Attendance v9.13</title>
 <link rel="icon" type="image/png" href="assets/logo.png">
 <link rel="apple-touch-icon" href="assets/logo.png">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -403,7 +403,10 @@
               <div class="scan-line"></div>
             </div>
           </div>
-          <button type="button" id="btn-stu-cam" onclick="toggleStudentCamera()" class="btn btn-primary btn-full" style="padding:14px;font-size:0.9rem;">Open Camera</button>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button type="button" id="btn-stu-cam" onclick="toggleStudentCamera()" class="btn btn-primary btn-full" style="padding:14px;font-size:0.9rem;">Open Camera</button>
+            <button type="button" id="btn-stu-switch-cam" onclick="switchStudentCameraLens()" class="btn btn-ghost hidden" style="padding:14px 12px;font-size:0.82rem;white-space:nowrap;" title="Switch camera lens (1x / Wide / Front)">🔄 Lens</button>
+          </div>
           <p id="stu-scan-status" style="margin-top:12px;font-size:0.8rem;color:var(--text-dim);">Ready to scan</p>
         </div>
       </div>
@@ -773,7 +776,7 @@
         <div class="sidebar-logo"><img src="assets/logo.png" onerror="this.style.display='none';this.parentElement.textContent='QR';" alt="QR"></div>
         <div>
           <h2>QR <span>Attend</span></h2>
-          <small>Admin Console v9.12</small>
+          <small>Admin Console v9.13</small>
         </div>
       </div>
 
@@ -1788,6 +1791,6 @@
   </div>
 </div>
 
-<script src="js/app.js?v=9.12"></script>
+<script src="js/app.js?v=9.13"></script>
 </body>
 </html>
