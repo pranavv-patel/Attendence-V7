@@ -85,10 +85,10 @@ function tableLoadingRow(cols, msg = 'Loading data...') {
 async function api(action, body = {}, opts = {}) {
   const silent = Boolean(opts.silent) || action === 'session_scans' || action === 'rotate_nonce';
   if (!silent) startTopLoader();
-  const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 15000;
+  const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 0;
   const ctrl = new AbortController();
   let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+  const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs) : null;
   const extSignal = opts.signal;
   const onExtAbort = () => ctrl.abort();
   if (extSignal) {
@@ -112,7 +112,7 @@ async function api(action, body = {}, opts = {}) {
     }
     return { ok: false, error: err.message || 'Network error' };
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     if (extSignal) extSignal.removeEventListener('abort', onExtAbort);
     if (!silent) stopTopLoader();
   }
@@ -935,7 +935,7 @@ async function submitStudentQr(rawText) {
     const res = await api(
       'submit_qr',
       { session_id: payload.s || payload.sid, nonce: payload.n, device_fp: getDeviceFp(), lat, lng },
-      { timeoutMs: 12000, signal: activeCtrl.signal }
+      { signal: activeCtrl.signal }
     );
     activeCtrl = null;
     if (res.cancelled) return;
@@ -2605,10 +2605,22 @@ async function submitBulkUsers() {
     const [role, enrollment_no, roll_no, full_name, email, class_code, password, contact_no, faculty_code] = parseCsvRow(line);
     return { role, enrollment_no, roll_no, full_name, email, class_code, password, contact_no, faculty_code };
   });
-  const res = await api('admin_bulk_import_users', { rows });
-  if (!res.ok) return toast(res.error, true);
+  if (!rows.length) return toast('No valid CSV rows found.', true);
+  const BATCH_SIZE = 15;
+  let totalImported = 0;
+  const allErrors = [];
+  for (let i = 0; i < rows.length; i += BATCH_SIZE) {
+    const chunk = rows.slice(i, i + BATCH_SIZE);
+    if (rows.length > BATCH_SIZE) {
+      toast(`Importing users ${Math.min(i + chunk.length, rows.length)} / ${rows.length}...`);
+    }
+    const res = await api('admin_bulk_import_users', { rows: chunk });
+    if (!res.ok) return toast(res.error || 'Import failed on batch.', true);
+    totalImported += Number(res.imported || 0);
+    if (Array.isArray(res.errors) && res.errors.length) allErrors.push(...res.errors);
+  }
   closeModal('modal-bulk-users');
-  toast(`Imported ${res.imported} users!` + (res.errors?.length ? ` (${res.errors.length} skipped)` : ''));
+  toast(`Imported ${totalImported} users!` + (allErrors.length ? ` (${allErrors.length} skipped)` : ''));
   LOADED_TABS.admDashboard = false; await loadAdminUsers(true);
 }
 async function submitBulkTimetable() {
