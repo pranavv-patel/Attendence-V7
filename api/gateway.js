@@ -2517,9 +2517,66 @@ ${arr.join(', ')}`;
     if (action === 'admin_save_settings') {
       const admin = await requireAdminPerm(req, res, 'manage_settings');
       if (!admin) return;
-      const r = await sbRpc('rpc_update_settings_v8', { p_patch: body.patch || {} });
-      await logAudit('SETTINGS_UPDATED', admin.id, `Updated system settings (QR Timer: ${body.patch?.qr_interval_seconds || '-'}s)`);
-      return res.json(r);
+      const patch = body.patch || {};
+
+      // Ensure row id = 1 always exists before updating
+      await sbFetch('system_settings?on_conflict=id', {
+        method: 'POST',
+        prefer: 'resolution=ignore-duplicates,return=minimal',
+        body: JSON.stringify({ id: 1 })
+      }).catch(() => {});
+
+      // Run RPC first (handles all standard settings fields)
+      let r = { ok: true };
+      try {
+        r = await sbRpc('rpc_update_settings_v8', { p_patch: patch });
+      } catch (e) {
+        r = { ok: false, error: e.message };
+      }
+
+      // Direct fallback/guarantee patch for Mailer & SMTP fields so Admin UI always persists them
+      const directPatch = { updated_at: new Date().toISOString() };
+      if (patch.clear_smtp === true) {
+        directPatch.smtp_email = '';
+        directPatch.smtp_app_password = '';
+      } else {
+        if (Object.prototype.hasOwnProperty.call(patch, 'smtp_email')) {
+          directPatch.smtp_email = String(patch.smtp_email || '').trim();
+        }
+        const rawPass = String(patch.smtp_app_password || '').replace(/\s+/g, '').trim();
+        if (rawPass) directPatch.smtp_app_password = rawPass;
+      }
+
+      if (patch.clear_otp_smtp === true) {
+        directPatch.otp_smtp_email = '';
+        directPatch.otp_smtp_app_password = '';
+      } else {
+        if (Object.prototype.hasOwnProperty.call(patch, 'otp_smtp_email')) {
+          directPatch.otp_smtp_email = String(patch.otp_smtp_email || '').trim();
+        }
+        const rawOtpPass = String(patch.otp_smtp_app_password || '').replace(/\s+/g, '').trim();
+        if (rawOtpPass) directPatch.otp_smtp_app_password = rawOtpPass;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(patch, 'otp_mailer_enabled')) {
+        directPatch.otp_mailer_enabled = Boolean(patch.otp_mailer_enabled);
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, 'auto_email_enabled')) {
+        directPatch.auto_email_enabled = Boolean(patch.auto_email_enabled);
+      }
+      if (patch.auto_email_delay_minutes !== undefined && patch.auto_email_delay_minutes !== '') {
+        directPatch.auto_email_delay_minutes = Math.max(1, Number(patch.auto_email_delay_minutes) || 15);
+      }
+
+      if (Object.keys(directPatch).length > 1) {
+        await sbFetch('system_settings?id=eq.1', {
+          method: 'PATCH',
+          body: JSON.stringify(directPatch)
+        });
+      }
+
+      await logAudit('SETTINGS_UPDATED', admin.id, `Updated system settings (QR Timer: ${patch.qr_interval_seconds || '-'}s)`);
+      return res.json({ ok: true, rpc: r });
     }
 
     if (action === 'admin_test_smtp') {
