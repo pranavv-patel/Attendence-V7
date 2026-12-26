@@ -878,7 +878,7 @@ async function submitStudentQr(rawText) {
   const send = async (lat = null, lng = null, triedGps = false) => {
     setStuAttPopupState('loading', 'Marking Attendance...', 'Verifying your QR code and device securely.');
     const res = await api('submit_qr', { session_id: payload.s || payload.sid, nonce: payload.n, device_fp: getDeviceFp(), lat, lng });
-    if (!res.ok) {
+    if (res.ok !== true) {
       if (res.error === 'GPS_REQUIRED' && !triedGps) {
         return requestGpsAndSend();
       }
@@ -890,7 +890,20 @@ async function submitStudentQr(rawText) {
         openModal('modal-stu-dev-mismatch');
         return;
       }
-      setStuAttPopupState('error', 'Attendance Not Marked', res.message || res.error || 'Please try scanning again.');
+      closeStuAttOkModal();
+      document.getElementById('stu-scan-status').textContent = 'Ready to scan';
+      const errMsg = res.message || res.error || 'Please try scanning again.';
+      const errLower = errMsg.toLowerCase();
+      let errTitle = 'Attendance Rejected';
+      if (errLower.includes('expired')) errTitle = 'QR Code Expired';
+      else if (errLower.includes('closed')) errTitle = 'Session Closed';
+      else if (errLower.includes('campus') || errLower.includes('geofence')) errTitle = 'Outside Campus Range';
+      else if (errLower.includes('belong')) errTitle = 'Wrong Class';
+      if (window.AttendanceAnimation?.reject) {
+        window.AttendanceAnimation.reject({ title: errTitle, reason: errMsg, autoClose: 5000 });
+      } else {
+        setStuAttPopupState('error', errTitle, errMsg);
+      }
       return;
     }
     document.getElementById('stu-scan-status').textContent = 'Ready to scan';
@@ -3366,7 +3379,11 @@ window.addEventListener('DOMContentLoaded', initApp);
   const userSub = document.getElementById('aoUserSub');
   const sessionSub = document.getElementById('aoSessionSub');
   const successSub = document.getElementById('aoSuccessSub');
+  const card = document.getElementById('aoCard');
   const doneBtn = document.getElementById('aoDone');
+  const rejectBtn = document.getElementById('aoRejectBtn');
+  const rejectTitle = document.getElementById('aoRejectTitle');
+  const rejectSub = document.getElementById('aoRejectSub');
   const qrSvg = document.getElementById('qrSvg');
 
   const CIRC = 2 * Math.PI * 52;
@@ -3461,6 +3478,8 @@ window.addEventListener('DOMContentLoaded', initApp);
     const opts = Object.assign({ distance: 44.5, location: 'Classroom', userName: '', autoClose: 5000 }, options || {});
     clearAll();
     buildQR();
+    if (card) card.classList.remove('is-reject');
+    if (progressFill) progressFill.classList.remove('is-reject');
     setStage('qr');
     if (distValue) distValue.textContent = '0.0';
     if (gaugeFg) gaugeFg.style.strokeDashoffset = String(CIRC);
@@ -3506,7 +3525,41 @@ window.addEventListener('DOMContentLoaded', initApp);
     overlay.classList.remove('is-open');
   }
 
+  function reject(options) {
+    const opts = Object.assign({ title: 'Attendance Rejected', reason: 'QR Code expired. Scan the live screen QR.', autoClose: 5000 }, options || {});
+    clearAll();
+    buildQR();
+    if (card) card.classList.add('is-reject');
+    if (progressFill) {
+      progressFill.classList.add('is-reject');
+      progressFill.style.transition = 'none';
+      progressFill.style.width = '0%';
+    }
+    if (confettiLayer) confettiLayer.innerHTML = '';
+    if (rejectTitle) rejectTitle.textContent = opts.title;
+    if (rejectSub) rejectSub.textContent = opts.reason;
+    setStage('qr');
+
+    overlay.classList.remove('is-open');
+    void overlay.offsetWidth;
+    overlay.classList.add('is-open');
+
+    const TOTAL = 850;
+    requestAnimationFrame(() => {
+      if (progressFill) {
+        progressFill.style.transition = `width ${TOTAL}ms linear`;
+        progressFill.style.width = '100%';
+      }
+    });
+
+    timers.push(setTimeout(() => {
+      setStage('reject');
+      if (opts.autoClose > 0) closeTimer = setTimeout(hide, opts.autoClose);
+    }, TOTAL));
+  }
+
   if (doneBtn) doneBtn.addEventListener('click', hide);
+  if (rejectBtn) rejectBtn.addEventListener('click', hide);
   overlay.addEventListener('click', (e) => { if (e.target === overlay) hide(); });
-  window.AttendanceAnimation = { show, hide };
+  window.AttendanceAnimation = { show, reject, hide };
 })();

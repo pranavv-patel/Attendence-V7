@@ -695,8 +695,8 @@ This code expires in 5 minutes. If you did not request this, please ignore this 
         }
         const intervalSec = Math.max(5, Number(setRows?.[0]?.qr_interval_seconds) || 20);
         const nowBucket = Math.floor(Date.now() / (intervalSec * 1000));
-        // Allow current bucket or previous bucket (grace window for network latency)
-        if (Math.abs(nowBucket - reqBucket) <= 1) {
+        // STRICT: Only the current active QR bucket is accepted (old/expired QRs are strictly rejected)
+        if (reqBucket === nowBucket) {
           const expected = crypto.createHash('sha256').update(`${liveSess.current_nonce}:${reqBucket}`).digest('hex').slice(0, 12);
           if (reqToken === expected) {
             resolvedNonce = liveSess.current_nonce;

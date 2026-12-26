@@ -1,7 +1,7 @@
 {
   "name": "smartqr-attendance-v9",
-  "version": "9.14.0",
-  "description": "SmartQR Attendance v9.14 - Camera Zoom Slider (keeping Front/Rear Lens Switcher & Continuous Autofocus) + Theme-Adaptive 6-Stage Student Scan Animation (40-50m Cosmetic Range, Zero Extra Load)",
+  "version": "9.15.0",
+  "description": "SmartQR Attendance v9.15 - Strict Current-Bucket QR Validation (Zero Old QR Acceptance) + Theme-Adaptive Rejection Animation (Zero Extra Load)",
   "private": true,
   "dependencies": {
     "nodemailer": "^6.9.15"
